@@ -45,7 +45,7 @@ def chunks():
 def settings_for(url: str, tmp_path: Path, **kw) -> Settings:
     base = Settings(openai_api_key="sk-test", openai_base_url=url, model_name="gpt-4.1-mini",
                     index_dir=tmp_path / "index", db_path=tmp_path / "t.db", chunks_path=CHUNKS,
-                    llm_timeout=5.0, embed_timeout=5.0)
+                    llm_timeout=5.0, embed_timeout=5.0, log_salt="test-salt-0123456789abcdef")
     return replace(base, **kw)
 
 
@@ -322,7 +322,7 @@ def test_vector_branch_respects_device_filter(tmp_path, chunks):
 def test_api_logs_embedding_fallback(tmp_path, chunks, monkeypatch):
     """Через настоящий FastAPI: эмбеддинг вопроса падает → 200, ответ, запись warning в журнал."""
     from fastapi.testclient import TestClient
-    import pardus.api as api
+    from pardus.api import create_api
 
     def handler(path, body):
         if path.endswith("/embeddings") and len(body["input"]) == 1:
@@ -332,8 +332,7 @@ def test_api_logs_embedding_fallback(tmp_path, chunks, monkeypatch):
     with MockOpenAI(handler, reply="Масса 2,5 кг [1].", dim=16) as m:
         s = settings_for(m.url, tmp_path, llm_max_retries=0)
         build_index(s, OpenAIClient(s))
-        monkeypatch.setattr(api, "get_settings", lambda: s)
-        with TestClient(api.app) as client:
+        with TestClient(create_api(s)) as client:
             r = client.post("/chat", json={"message": "Сколько весит Пардус-Р?"})
         assert r.status_code == 200, r.text
         assert "2,5 кг" in r.json()["answer"]

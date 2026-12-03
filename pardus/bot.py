@@ -6,16 +6,23 @@ Telegram-бот.
 Аппарат, о котором идёт речь, запоминается для пользователя: явно названный
 в вопросе или выбранный кнопкой. Сменить — командой /device или назвав
 другой аппарат в вопросе.
+
+Обновления разных пользователей обрабатываются параллельно, одного — по очереди.
+Лимит вопросов на пользователя — RATE_PER_MINUTE / RATE_PER_DAY, суточный бюджет
+вызовов модели — общий с API (DAILY_LLM_LIMIT).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import sys
+from collections import defaultdict
 from datetime import datetime
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
+from telegram.error import InvalidToken
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -26,13 +33,19 @@ from telegram.ext import (
 )
 
 from .assistant import Answer, format_plain
-from .config import get_settings
+from .config import ConfigError, Settings, get_settings
+from .contacts import DISTRIBUTOR_LINE, privacy_notice
 from .devices import BOTH, COMMON, DEVICE_NAMES, PARDUS_R, PARDUS_U
 from .factory import App, create_app, reload_index
+from .limits import RateLimiter
+from .logsafe import setup_logging
 
 log = logging.getLogger("pardus.bot")
 
 TG_LIMIT = 4000
+EXIT_CONFIG = 78          # в юните RestartPreventExitStatus=78: неверный токен/конфиг не перезапускаем в цикле
+CONCURRENT_UPDATES = 8    # было 1: один медленный ответ задерживал всех пользователей
+RATE_LIMITED = "Слишком много вопросов подряд. Подождите немного и попробуйте снова."
 
 DEVICE_KEYBOARD = InlineKeyboardMarkup([
     [
@@ -42,14 +55,19 @@ DEVICE_KEYBOARD = InlineKeyboardMarkup([
     [InlineKeyboardButton("Сравнить оба", callback_data=f"dev:{BOTH}")],
 ])
 
-START_TEXT = (
-    "Здравствуйте! Я консультант по рентгеновским системам «Пардус».\n\n"
-    "Отвечаю по официальной документации: руководствам по эксплуатации, паспортам, "
-    "регистрационным удостоверениям, документации детектора FRV1417W и ПО FutureView.\n\n"
-    "– «Пардус-Р» — портативный острофокусный аппарат\n"
-    "– «Пардус-У» — переносной аппарат\n\n"
-    "Выберите аппарат или просто задайте вопрос, назвав его."
-)
+
+def start_text(retention_days: int) -> str:
+    return (
+        "Здравствуйте! Я консультант по рентгеновским системам «Пардус».\n\n"
+        "Отвечаю по официальной документации: руководствам по эксплуатации, паспортам, "
+        "регистрационным удостоверениям, документации детектора FRV1417W и ПО FutureView.\n\n"
+        "– «Пардус-Р» — портативный острофокусный аппарат\n"
+        "– «Пардус-У» — переносной аппарат\n\n"
+        f"⚠️ {privacy_notice(retention_days)}\n"
+        f"{DISTRIBUTOR_LINE}\n\n"
+        "Выберите аппарат или просто задайте вопрос, назвав его."
+    )
+
 
 HELP_TEXT = (
     "Примеры вопросов:\n"
@@ -63,7 +81,8 @@ HELP_TEXT = (
     "/device — выбрать или сменить аппарат\n"
     "/help — эта справка\n\n"
     "Ответы основаны на документации, в конце указаны источники. "
-    "Бот не ставит диагнозов и не заменяет врача-рентгенолога."
+    "Бот не ставит диагнозов и не заменяет врача-рентгенолога.\n\n"
+    f"{DISTRIBUTOR_LINE}"
 )
 
 
@@ -94,7 +113,7 @@ async def _reply(update: Update, text: str, markup=None) -> None:
 # ── команды ──
 
 async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.message.reply_text(START_TEXT, reply_markup=DEVICE_KEYBOARD)
+    await update.message.reply_text(start_text(_app(ctx).settings.log_retention_days), reply_markup=DEVICE_KEYBOARD)
 
 
 async def help_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -114,11 +133,13 @@ async def stats_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     s = app.storage.stats()
     dev = ", ".join(f"{DEVICE_NAMES.get(k, k)}: {v}" for k, v in s["by_device"].items()) or "—"
     ch = ", ".join(f"{k}: {v}" for k, v in s["by_channel"].items()) or "—"
+    limit = app.settings.daily_llm_limit or "без лимита"
     await update.message.reply_text(
-        f"Фрагментов в базе: {len(app.index.chunks)} (индекс {app.index.version})\n"
+        f"Фрагментов в базе: {len(app.index.chunks)} (индекс {app.index.version}, {app.index.status})\n"
         f"Модель: {app.settings.model_name}\n\n"
-        f"Запросов: {s['total']} от {s['users']} пользователей\n"
+        f"Запросов: {s['total']} от {s['users']} пользователей (за {app.settings.log_retention_days} дн.)\n"
         f"Из кеша: {s['from_cache']}, ошибок: {s['errors']}\n"
+        f"Вызовов модели сегодня: {s['llm_calls_today']} из {limit}\n"
         f"Среднее время ответа: {s['avg_ms']} мс\n"
         f"По аппаратам: {dev}\nПо каналам: {ch}\n"
         f"Записей в кеше: {s['cache_size']}"
@@ -150,9 +171,28 @@ async def reindex_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 # ── вопросы ──
 
+def _user_lock(ctx: ContextTypes.DEFAULT_TYPE, user_id: int) -> asyncio.Lock:
+    """Разные пользователи — параллельно, один пользователь — по очереди
+    (иначе гонка за выбранный аппарат и отложенный вопрос в user_data)."""
+    locks = ctx.application.bot_data.setdefault("user_locks", defaultdict(asyncio.Lock))
+    return locks[user_id]
+
+
 async def _answer(update: Update, ctx: ContextTypes.DEFAULT_TYPE, question: str, forced: str | None = None) -> None:
+    user = update.effective_user
+    async with _user_lock(ctx, user.id):
+        await _answer_locked(update, ctx, question, forced)
+
+
+async def _answer_locked(update: Update, ctx: ContextTypes.DEFAULT_TYPE, question: str,
+                         forced: str | None = None) -> None:
     app = _app(ctx)
     user = update.effective_user
+    limiter: RateLimiter = ctx.application.bot_data["limiter"]
+    ok, _ = limiter.allow(f"tg:{user.id}")
+    if not ok:
+        await _reply(update, RATE_LIMITED)
+        return
     await update.effective_chat.send_action(ChatAction.TYPING)
 
     ans: Answer = await asyncio.to_thread(
@@ -168,8 +208,8 @@ async def _answer(update: Update, ctx: ContextTypes.DEFAULT_TYPE, question: str,
         ctx.user_data["device"] = ans.device
 
     await _reply(update, format_plain(ans))
-    app.storage.log(
-        channel="telegram", question=question, user_id=str(user.id), username=user.username or "",
+    app.storage.log(          # username не храним; ID попадает в базу только как HMAC (storage.py)
+        channel="telegram", question=question, user_id=str(user.id),
         device=ans.device, answer=ans.text, sources=[s.label() for s in ans.sources],
         from_cache=ans.from_cache, response_ms=ans.response_ms, error=ans.error, warning=ans.warning,
     )
@@ -197,23 +237,18 @@ async def on_device_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
 
 
 async def on_error(update: object, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    log.exception("Ошибка обработки обновления", exc_info=ctx.error)
+    log.error("Ошибка обработки обновления", exc_info=ctx.error)
 
 
 async def _post_init(application: Application) -> None:
     await application.bot.delete_webhook(drop_pending_updates=True)
 
 
-def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    settings = get_settings()
-    if not settings.telegram_bot_token:
-        raise SystemExit("Не задан TELEGRAM_BOT_TOKEN")
-    app = create_app(settings)
-
-    application = Application.builder().token(settings.telegram_bot_token).post_init(_post_init).build()
+def build_application(settings: Settings, app: App) -> Application:
+    application = (Application.builder().token(settings.telegram_bot_token).post_init(_post_init)
+                   .concurrent_updates(CONCURRENT_UPDATES).build())
     application.bot_data["app"] = app
+    application.bot_data["limiter"] = RateLimiter(settings.rate_per_minute, settings.rate_per_day)
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("help", help_cmd))
     application.add_handler(CommandHandler("device", device_cmd))
@@ -223,9 +258,30 @@ def main() -> None:
     application.add_handler(CallbackQueryHandler(on_device_button, pattern=r"^dev:"))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))
     application.add_error_handler(on_error)
+    return application
+
+
+def main() -> int:
+    setup_logging()
+    settings = get_settings()
+    if not settings.telegram_bot_token:
+        log.error("Не задан TELEGRAM_BOT_TOKEN")
+        return EXIT_CONFIG
+    try:
+        app = create_app(settings)
+    except ConfigError as e:
+        log.error("Ошибка конфигурации: %s", e)
+        return EXIT_CONFIG
+    application = build_application(settings, app)
     log.info("Бот запущен")
-    application.run_polling(allowed_updates=Update.ALL_TYPES)
+    try:
+        application.run_polling(allowed_updates=Update.ALL_TYPES)
+    except InvalidToken:
+        # Текст исключения содержит токен целиком — не печатаем его (№38).
+        log.error("Telegram отклонил токен бота (отозван или неверен). Обновите TELEGRAM_BOT_TOKEN.")
+        return EXIT_CONFIG
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

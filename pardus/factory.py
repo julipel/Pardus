@@ -49,10 +49,14 @@ def build_index(settings: Settings, llm: OpenAIClient) -> SearchIndex:
 
 
 def create_app(settings: Settings) -> App:
+    settings.validate_for_service()
     llm = OpenAIClient(settings)
     index = load_index(settings, llm)
-    storage = Storage(settings.db_path)
-    assistant = Assistant(index, llm.chat, storage, top_k=settings.top_k, model_name=settings.model_name)
+    storage = Storage(settings.db_path, salt=settings.log_salt, retention_days=settings.log_retention_days)
+    assistant = Assistant(index, llm.chat, storage, top_k=settings.top_k, model_name=settings.model_name,
+                          daily_llm_limit=settings.daily_llm_limit)
+    if settings.daily_llm_limit <= 0:
+        log.warning("DAILY_LLM_LIMIT=0: суточного лимита вызовов модели нет")
     log.info("Готово: %d фрагментов, индекс %s (%s), модель %s",
              len(index.chunks), index.version, index.status, settings.model_name)
     return App(settings, llm, index, storage, assistant)

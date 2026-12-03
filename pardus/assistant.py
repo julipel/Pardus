@@ -7,19 +7,23 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Callable, List, Optional, Tuple
 
 from .chunking import Chunk
+from .contacts import DISTRIBUTOR_EMAIL, DISTRIBUTOR_LINE, DISTRIBUTOR_NAME, DISTRIBUTOR_URL
 from .devices import BOTH, COMMON, DEVICE_NAMES, PARDUS_R, PARDUS_U, Route, detect_device
+from .llm import LLMError
 from .search import Hit, SearchIndex
 from .storage import Storage
 
 ChatFn = Callable[[List[dict]], str]
+log = logging.getLogger("pardus.assistant")
 
-SYSTEM_PROMPT = """Ты — консультант по рентгеновским системам производства ООО «Петерконсалт»:
+SYSTEM_PROMPT = f"""Ты — консультант по рентгеновским системам производства ООО «Петерконсалт»:
 • «Пардус-Р» — система портативная, аппарат рентгенодиагностический острофокусный;
 • «Пардус-У» — система переносная, аппарат рентгеновский переносной.
 В обе системы входят одинаковый плоскопанельный детектор Futuraytec FRV1417W и ПО FutureView.
@@ -27,7 +31,8 @@ SYSTEM_PROMPT = """Ты — консультант по рентгеновски
 
 Правила:
 1. Отвечай только по фрагментам документации ниже. Если ответа в них нет — прямо скажи,
-   что в документации этого нет, и предложи обратиться к производителю. Ничего не придумывай.
+   что в документации этого нет, и предложи обратиться к официальному дистрибьютору
+   {DISTRIBUTOR_NAME}: {DISTRIBUTOR_URL}, {DISTRIBUTOR_EMAIL}. Других контактов не давай. Ничего не придумывай.
 2. Аппараты разные. Отвечая про один аппарат, используй только фрагменты с его меткой
    и общие (детектор, ПО). Никогда не переноси цифры одного аппарата на другой.
 3. Различай рентгеновский аппарат (излучатель) и детектор: у них свои масса, аккумулятор,
@@ -42,6 +47,10 @@ SYSTEM_PROMPT = """Ты — консультант по рентгеновски
    Вопросы радиационной безопасности — только по документации, без своих оценок доз.
 9. Пиши по-русски, коротко и по делу. Без markdown: никаких звёздочек, решёток, таблиц.
    Для перечислений — строки, начинающиеся с «– »."""
+
+GENERIC_ERROR = "Не удалось получить ответ, попробуйте позже."
+BUDGET_EXCEEDED = ("Сегодня консультант исчерпал дневной лимит ответов. Попробуйте завтра "
+                   "или обратитесь напрямую. " + DISTRIBUTOR_LINE + ".")
 
 NO_ANSWER_HINTS = ("в документации этого нет", "в документации нет", "нет информации", "не содержится")
 
@@ -112,12 +121,13 @@ def _strip_markdown(text: str) -> str:
 
 class Assistant:
     def __init__(self, index: SearchIndex, chat: ChatFn, storage: Optional[Storage] = None,
-                 top_k: int = 6, model_name: str = ""):
+                 top_k: int = 6, model_name: str = "", daily_llm_limit: int = 0):
         self.index = index
         self.chat = chat
         self.storage = storage
         self.top_k = top_k
         self.model_name = model_name
+        self.daily_llm_limit = daily_llm_limit
 
     @property
     def version(self) -> str:
@@ -179,6 +189,11 @@ class Assistant:
                 ans.response_ms = int((time.time() - t0) * 1000)
                 return ans
 
+        # Суточный бюджет — до эмбеддинга и модели: исчерпан — не тратим ничего.
+        if self.storage and not self.storage.try_consume_llm(self.daily_llm_limit):
+            return Answer(text=BUDGET_EXCEEDED, device=device, error="daily_llm_limit",
+                          response_ms=int((time.time() - t0) * 1000))
+
         hits, warning = self._retrieve(question, device)
         if not hits:
             return Answer(text="В документации не нашлось подходящих сведений. Попробуйте переформулировать вопрос.",
@@ -197,9 +212,11 @@ class Assistant:
         ]
         try:
             raw = self.chat(messages)
-        except Exception as e:  # noqa: BLE001 — LLMError и сетевые ошибки
-            # в журнал — причина (класс, HTTP-код, код OpenAI), а не текст для пользователя
-            return Answer(text=str(e) or "Ошибка при получении ответа.", device=device,
+        except Exception as e:  # noqa: BLE001 — LLMError и любые неожиданные ошибки
+            # Пользователю — только подготовленный текст LLMError, иначе общий (№25: никаких str(e)).
+            # В журнал — причина (класс, HTTP-код, код OpenAI).
+            log.error("Ответ не получен: %s", getattr(e, "code", None) or type(e).__name__)
+            return Answer(text=(str(e) if isinstance(e, LLMError) else "") or GENERIC_ERROR, device=device,
                           error=getattr(e, "code", None) or type(e).__name__,
                           response_ms=int((time.time() - t0) * 1000))
 

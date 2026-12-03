@@ -101,4 +101,8 @@ class OpenAIClient:
         except Exception as e:  # noqa: BLE001 — 400/401/5xx/сеть
             log.error("Ошибка OpenAI: %s: %s", describe_error(e), str(e)[:300])
             raise LLMError("Не удалось получить ответ от модели, попробуйте позже.", code=describe_error(e)) from e
-        return (r.choices[0].message.content or "").strip()
+        try:
+            return (r.choices[0].message.content or "").strip()
+        except (AttributeError, IndexError, TypeError) as e:
+            log.error("Неожиданный формат ответа OpenAI: %s", type(e).__name__)
+            raise LLMError("Не удалось получить ответ от модели, попробуйте позже.", code="bad_response") from e

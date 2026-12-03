@@ -83,26 +83,78 @@ deploy/          systemd и nginx
 Репозиторий: https://github.com/julipel/Pardus.git. Пока исправления по ревью не слиты в `main`,
 разворачивайте ветку `review-fixes` (после слияния уберите `-b review-fixes`).
 
-```bash
-sudo useradd -r -m -d /opt/pardus pardus          # если ещё нет
-sudo -u pardus git clone -b review-fixes https://github.com/julipel/Pardus.git /opt/pardus
-cd /opt/pardus
-sudo -u pardus python3 -m venv .venv
-sudo -u pardus .venv/bin/pip install --require-hashes -r requirements.lock
-sudo -u pardus cp env.example .env && sudo -u pardus nano .env      # ключи
+Код и venv принадлежат `root`, сервисы работают от пользователя `pardus` и пишут только в
+`/opt/pardus/data`. Секреты лежат в `/etc/pardus/pardus.env` (`root:pardus 0640`), не в каталоге проекта.
 
-sudo -u pardus .venv/bin/python -m scripts.build_index             # эмбеддинги (меньше цента)
-sudo -u pardus .venv/bin/pip install -r requirements-dev.txt       # pytest — только для проверки
-sudo -u pardus .venv/bin/python -m pytest -q                       # тесты
+```bash
+sudo apt install python3.12-venv git sqlite3 nginx certbot
+sudo useradd -r -M -d /opt/pardus -s /usr/sbin/nologin pardus      # если ещё нет
+sudo git clone -b review-fixes https://github.com/julipel/Pardus.git /opt/pardus
+cd /opt/pardus
+sudo python3 -m venv .venv
+sudo .venv/bin/pip install --require-hashes -r requirements.lock
+sudo install -d -m 0750 -o pardus -g pardus /opt/pardus/data
+
+# секреты: ключи, LOG_SALT (openssl rand -hex 32), ALLOWED_ORIGINS, DAILY_LLM_LIMIT
+sudo install -d -m 0750 -o root -g pardus /etc/pardus
+sudo install -m 0640 -o root -g pardus env.example /etc/pardus/pardus.env
+sudoedit /etc/pardus/pardus.env
+
+# индекс эмбеддингов (меньше цента) и тесты — от имени pardus с переменными из pardus.env
+sudo -u pardus bash -c 'set -a; . /etc/pardus/pardus.env; set +a; .venv/bin/python -m scripts.build_index'
+sudo .venv/bin/pip install -r requirements-dev.txt
+sudo -u pardus .venv/bin/python -m pytest -q -p no:cacheprovider
 
 sudo cp deploy/pardus-bot.service deploy/pardus-api.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now pardus-bot pardus-api
+systemd-analyze security pardus-api          # оценка харденинга
 journalctl -u pardus-bot -f
 ```
 
-Виджет и API слушают `127.0.0.1:8000`. Наружу их отдаёт nginx: пример для поддомена — в
-`deploy/nginx-pardus.conf`. Демо-страница открывается на `/`, проверка состояния — `/health`.
+Без `LOG_SALT` (не короче 16 символов), без токена или при отозванном токене сервис завершается с кодом 78
+и не перезапускается в цикле: смотрите `journalctl -u pardus-api -u pardus-bot`.
+
+Виджет и API слушают `127.0.0.1:8000` (`python -m pardus.serve`: без заголовка `Server`, `X-Forwarded-For`
+принимается только от nginx). Наружу их отдаёт nginx — готовый конфиг с TLS, HSTS, лимитами и закрытыми
+`/docs` — в `deploy/nginx-pardus.conf` (порядок получения сертификата — в его шапке). Демо-страница
+открывается на `/`, `/health` доступен только с самого сервера и отвечает `{"status": "ok"}`.
+
+### Обновление и откат
+
+```bash
+sudo /opt/pardus/deploy/update.sh review-fixes     # тег, ветка или коммит
+sudo /opt/pardus/deploy/update.sh --rollback       # вернуть предыдущий коммит
+```
+
+Скрипт делает бэкап `data/pardus.db` в `/var/backups/pardus` (хранится 14 дней), переключает код, ставит
+`requirements.lock` с проверкой хешей, собирает индекс, прогоняет тесты, перезапускает сервисы и проверяет
+`/health`. Если тесты или `/health` не прошли — сам откатывается на предыдущий коммит.
+
+Бэкапить отдельно: `/etc/pardus/pardus.env` (в менеджер паролей), `/etc/nginx/sites-available/pardus`.
+
+### Защита от злоупотреблений
+
+`/chat` открыт всем, за ним платный OpenAI. Ограничения (значения — в `pardus.env`):
+
+| Уровень | Что ограничивает |
+|---|---|
+| nginx | 6 запросов/мин на IP (burst 5), 3 соединения на IP к `/chat`, тело ≤ 16 КБ |
+| приложение | `RATE_PER_MINUTE`/`RATE_PER_DAY` на IP и на пользователя Telegram, `SESSION_PER_*` на сессию виджета |
+| бюджет | `DAILY_LLM_LIMIT` вызовов модели в сутки на бота и API вместе; дальше — вежливый отказ со ссылкой на дистрибьютора |
+| CORS | только сайты из `ALLOWED_ORIGINS` |
+| кеш | одинаковые вопросы (регистр, пробелы, невидимые символы, NFKC, пунктуация) отвечаются из кеша бесплатно |
+
+Дополнительно задайте лимит расходов в личном кабинете OpenAI (отдельный проект и ключ для «Пардуса»).
+Проверка на локальном API с моком OpenAI: `python -m scripts.load_check`.
+
+### Журнал запросов и персональные данные
+
+Хранятся вопрос, ответ, аппарат, источники, время и канал. Имя пользователя не хранится; Telegram ID и
+`session_id` виджета — только как HMAC-SHA256 с `LOG_SALT`. Записи старше `LOG_RETENTION_DAYS` (90)
+удаляются при старте и раз в сутки. Пользователь видит уведомление в `/start` и в приветствии виджета:
+«Не указывайте данные пациентов. Вопросы хранятся 90 дней для улучшения ответов и обрабатываются
+сервисом OpenAI». IP-адреса пишет только nginx, с обнулённым последним октетом.
 
 Подключение виджета на любой сайт:
 
@@ -129,12 +181,8 @@ python -m eval.run_eval                    # проверить маршрути
 Новый документ: положите PDF в `sources/`, добавьте запись в `sources.yaml`, запустите `build_kb`.
 Ошибку OCR можно исправить прямо в `knowledge/pages/<id>.md` и пересобрать с `--chunks-only`.
 
-На сервере после `git pull`:
-
-```bash
-.venv/bin/pip install --require-hashes -r requirements.lock      # если менялся lock
-.venv/bin/python -m scripts.build_index && sudo systemctl restart pardus-bot pardus-api
-```
+На сервере после коммита новой базы — `sudo /opt/pardus/deploy/update.sh <ветка или тег>`
+(см. «Обновление и откат»): он пересоберёт индекс и перезапустит сервисы.
 
 Индекс эмбеддингов (`data/index/index.npz`) собирает только `scripts.build_index`: запись атомарная,
 второй одновременный запуск завершится с кодом 2. Сервисы индекс только загружают. Если его нет или он
@@ -170,7 +218,7 @@ python -m eval.run_eval --llm -v   # плюс ответы модели
 |---|---|---|
 | `/start`, `/help` | все | приветствие, примеры вопросов |
 | `/device` | все | выбрать или сменить аппарат |
-| `/stats` | админы | запросы, кеш, ошибки, разбивка по аппаратам и каналам |
+| `/stats` | админы | запросы, кеш, ошибки, вызовы модели за сутки, разбивка по аппаратам и каналам |
 | `/logs` | админы | журнал запросов в CSV |
 | `/reindex` | админы | перечитать индекс с диска (после `scripts.build_index`) и сбросить кеш |
 
@@ -186,3 +234,4 @@ python -m eval.run_eval --llm -v   # плюс ответы модели
 - Бот не помнит предыдущие вопросы, только выбранный аппарат. Уточняющие вопросы вроде
   «а у второго?» стоит формулировать полностью.
 - Ответы не заменяют консультацию врача-рентгенолога и документацию производителя.
+  Официальный дистрибьютор — ООО «Развитие»: https://rzvit.ru/, info@rzvit.ru.

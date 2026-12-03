@@ -5,16 +5,21 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional, Set
+from typing import Optional, Set, Tuple
 
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
-load_dotenv(ROOT / ".env", override=True)
+# Переменные окружения (EnvironmentFile в systemd) важнее .env
+load_dotenv(ROOT / ".env", override=False)
 
 
 def _ids(raw: Optional[str]) -> Set[str]:
     return {x.strip() for x in (raw or "").split(",") if x.strip()}
+
+
+def _list(raw: Optional[str]) -> Tuple[str, ...]:
+    return tuple(x.strip().rstrip("/") for x in (raw or "").split(",") if x.strip())
 
 
 def _opt_float(raw: Optional[str]) -> Optional[float]:
@@ -41,6 +46,18 @@ class Settings:
     index_dir: Path = ROOT / "data" / "index"
     db_path: Path = ROOT / "data" / "pardus.db"
 
+    # ── защита от злоупотреблений ──
+    allowed_origins: Tuple[str, ...] = ()  # CORS: сайты, где встроен виджет; пусто — только свой домен
+    daily_llm_limit: int = 300             # вызовов модели в сутки на бота и API вместе; 0 — без лимита
+    rate_per_minute: int = 6               # вопросов с одного IP / от одного пользователя Telegram
+    rate_per_day: int = 120
+    session_per_minute: int = 4            # вопросов в одной сессии виджета
+    session_per_day: int = 60
+
+    # ── журнал запросов ──
+    log_salt: str = ""                     # секрет для HMAC идентификаторов пользователей (обязателен)
+    log_retention_days: int = 90
+
     @classmethod
     def from_env(cls) -> "Settings":
         e = os.getenv
@@ -60,7 +77,26 @@ class Settings:
             chunks_path=Path(e("CHUNKS_PATH", str(cls.chunks_path))),
             index_dir=Path(e("INDEX_DIR", str(cls.index_dir))),
             db_path=Path(e("DB_PATH", str(cls.db_path))),
+            allowed_origins=_list(e("ALLOWED_ORIGINS")),
+            daily_llm_limit=int(e("DAILY_LLM_LIMIT", str(cls.daily_llm_limit))),
+            rate_per_minute=int(e("RATE_PER_MINUTE", str(cls.rate_per_minute))),
+            rate_per_day=int(e("RATE_PER_DAY", str(cls.rate_per_day))),
+            session_per_minute=int(e("SESSION_PER_MINUTE", str(cls.session_per_minute))),
+            session_per_day=int(e("SESSION_PER_DAY", str(cls.session_per_day))),
+            log_salt=e("LOG_SALT", "") or "",
+            log_retention_days=int(e("LOG_RETENTION_DAYS", str(cls.log_retention_days))),
         )
+
+    def validate_for_service(self) -> None:
+        """Проверки перед запуском бота/API. ConfigError → код выхода 78 (systemd не перезапускает)."""
+        if len(self.log_salt) < 16:
+            raise ConfigError("LOG_SALT не задан или короче 16 символов (сгенерируйте: openssl rand -hex 32)")
+        if self.log_retention_days < 1:
+            raise ConfigError("LOG_RETENTION_DAYS должен быть ≥ 1")
+
+
+class ConfigError(Exception):
+    """Неверная конфигурация: сервис не должен стартовать и не должен перезапускаться в цикле."""
 
 
 def get_settings() -> Settings:
