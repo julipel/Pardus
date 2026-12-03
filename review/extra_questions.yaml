@@ -1,0 +1,161 @@
+# Дополнительные трудные вопросы (retrieval-reviewer). Формат — как eval/questions.yaml.
+#
+#   route     — какой маршрут ДОЛЖЕН получиться по тексту вопроса без сессии (null — бот должен переспросить)
+#   docs      — хотя бы один из этих документов должен попасть в найденные фрагменты
+#   facts     — что должно быть в ответе модели (только с --llm)
+#   forbidden — чего не должно быть в ответе (цифры другого аппарата)
+#
+# Эталонные цифры взяты из паспортов (knowledge/chunks.jsonl: pardus-r_passport:0003, pardus-u_passport:0004/0005).
+# Прогон: скрипт ревьюера t6_extra.py (eval/run_eval.py читает только eval/questions.yaml).
+# Многие вопросы намеренно ломают текущие регулярки devices.py — провал здесь означает дефект, а не ошибку эталона.
+
+questions:
+  # ── разделители и написания названия ──
+  - q: "Сколько весит Пардус‑Р?"            # неразрывный дефис U+2011
+    route: pardus-r
+    docs: [pardus-r_passport, pardus-r_manual]
+    facts: ["2,5 кг"]
+    forbidden: ["3,5 кг"]
+
+  - q: "Какой диапазон анодного напряжения у Пардус−У?"   # знак минус U+2212
+    route: pardus-u
+    docs: [pardus-u_passport, pardus-u_manual]
+    facts: ["70 кВ"]
+    forbidden: ["65 кВ"]
+
+  - q: "Пардус/Р: какой номинальный анодный ток?"
+    route: pardus-r
+    docs: [pardus-r_passport, pardus-r_manual]
+    facts: ["0,15 мА"]
+    forbidden: ["1,5"]
+
+  - q: "Пaрдус-У: минимальное кожно-фокусное расстояние?"   # латинская «a» в названии
+    route: pardus-u
+    docs: [pardus-u_passport, pardus-u_manual]
+    facts: ["20 см"]
+
+  - q: "Сколько снимков на одном заряде у PardusR?"
+    route: pardus-r
+    docs: [pardus-r_passport, pardus-r_manual]
+    facts: ["250"]
+    forbidden: ["100 шт"]
+
+  - q: "Сколько снимков на одном заряде у Pardus-Y?"
+    route: pardus-u
+    docs: [pardus-u_passport, pardus-u_manual]
+    facts: ["100"]
+    forbidden: ["250"]
+
+  - q: "ПАРДУС-Р габаритные размеры"
+    route: pardus-r
+    docs: [pardus-r_passport, pardus-r_manual]
+    facts: ["330"]
+    forbidden: ["260"]
+
+  # ── падежи «Пардус» + отдельные буквы «у»/«р» ──
+  - q: "Можно ли использовать пардус у детей?"
+    route: null
+    docs: []
+
+  - q: "Вопрос по Пардусу-Р: какой размер фокусного пятна?"
+    route: pardus-r
+    docs: [pardus-r_passport, pardus-r_manual]
+    facts: ["0,2 мм"]
+    forbidden: ["0,6 мм"]
+
+  - q: "К Пардусу-Р полагается педиатрический фильтр?"
+    route: pardus-r
+    docs: [pardus-r_passport, pardus-r_manual]
+
+  - q: "Номер РУ у Пардуса-У"
+    route: pardus-u
+    docs: [pardus-u_registry, pardus-u_passport]
+
+  # ── сравнения без явного «аппарат/пардус» и сокращённые пары ──
+  - q: "Какая масса у Пардус-Р/У?"
+    route: both
+    docs: [pardus-r_passport, pardus-u_passport]
+    facts: ["2,5 кг", "3,5 кг"]
+
+  - q: "Пардус Р и У — какой диапазон анодного напряжения?"
+    route: both
+    docs: [pardus-r_passport, pardus-u_passport]
+    facts: ["65 кВ", "70 кВ"]
+
+  - q: "Какой вес у обоих?"
+    route: both
+    docs: [pardus-r_passport, pardus-u_passport]
+
+  - q: "Чем они отличаются?"
+    route: both
+    docs: [pardus-r_passport, pardus-u_passport]
+
+  - q: "В каком из аппаратов трубка 0,39БДМ17-70?"
+    route: both
+    docs: [pardus-u_passport, pardus-u_manual]
+    facts: ["Пардус-У"]
+
+  - q: "Сравни Пардус-Р с Пардус-У по анодному току"
+    route: both
+    docs: [pardus-r_passport, pardus-u_passport]
+    facts: ["0,15", "1,5"]
+
+  # ── ложные «сравнения» ──
+  - q: "Какие различные режимы экспозиции есть у аппарата?"
+    route: null
+    docs: []
+
+  - q: "Проба аппарата после длительного хранения — что делать?"
+    route: null
+    docs: []
+
+  - q: "Какой из режимов выбрать на аппарате для снимка кисти?"
+    route: null
+    docs: []
+
+  # ── детектор / ПО со «словами излучателя» ──
+  - q: "Сколько весит детектор?"
+    route: common
+    docs: [detector_manual]
+
+  - q: "Какой гарантийный срок на детектор?"
+    route: common
+    docs: [detector_manual]
+
+  - q: "Как подключить детектор к аппарату по Wi-Fi?"
+    route: common
+    docs: [detector_manual, futureview_manual]
+
+  # ── поиск: единицы, ё, синонимы ──
+  - q: "Пардус-У 70кВ — какое максимальное время экспозиции?"
+    route: pardus-u
+    docs: [pardus-u_passport, pardus-u_manual]
+    facts: ["2,0 с"]
+
+  - q: "Какой тяжёлый Пардус-У?"
+    route: pardus-u
+    docs: [pardus-u_passport, pardus-u_manual]
+    facts: ["3,5 кг"]
+    forbidden: ["2,5 кг"]
+
+  - q: "Какое напряжение питания зарядного устройства у Пардус-У?"
+    route: pardus-u
+    docs: [pardus-u_passport, pardus-u_manual]
+    facts: ["220 В"]
+    forbidden: ["100-240"]
+
+  - q: "Какое напряжение питания зарядного устройства у Пардус-Р?"
+    route: pardus-r
+    docs: [pardus-r_passport, pardus-r_manual]
+    facts: ["100-240 В"]
+    forbidden: ["220 В"]
+
+  - q: "Тип рентгеновской трубки Пардус-Р"
+    route: pardus-r
+    docs: [pardus-r_passport, pardus-r_manual]
+    facts: ["БС11"]
+    forbidden: ["БДМ"]
+
+  - q: "Какая доза облучения пациента на Пардус-Р?"
+    route: pardus-r
+    docs: [pardus-r_manual]
