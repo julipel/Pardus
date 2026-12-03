@@ -1,0 +1,172 @@
+# Контрольные вопросы. Эталоны сверены с документацией (паспорт / РЭ / выписка из реестра).
+#
+#   route         — какой аппарат должен определиться по вопросу (null — бот должен переспросить)
+#   docs          — хотя бы один из этих документов должен попасть в найденные фрагменты
+#   facts         — что обязательно должно быть в ответе модели (проверяется только с --llm)
+#   forbidden     — чего не должно быть в ответе (цифры другого аппарата)
+#
+# Запуск:
+#   python -m eval.run_eval          — только маршрутизация и поиск (без API, бесплатно)
+#   python -m eval.run_eval --llm    — плюс ответы модели (нужен OPENAI_API_KEY)
+
+questions:
+  # ── характеристики: аппараты не должны смешиваться ──
+  - q: Какой диапазон анодного напряжения у Пардус-У?
+    route: pardus-u
+    docs: [pardus-u_passport, pardus-u_manual]
+    facts: ["55", "70 кВ"]
+    forbidden: ["65 кВ"]
+
+  - q: Какое анодное напряжение у Пардус-Р?
+    route: pardus-r
+    docs: [pardus-r_passport, pardus-r_manual]
+    facts: ["55", "65 кВ"]
+    forbidden: ["70 кВ"]
+
+  - q: Сколько весит Пардус-Р?
+    route: pardus-r
+    docs: [pardus-r_passport, pardus-r_manual]
+    facts: ["2,5 кг"]
+    forbidden: ["3,5 кг"]
+
+  - q: Какая масса у Пардус-У?
+    route: pardus-u
+    docs: [pardus-u_passport, pardus-u_manual]
+    facts: ["3,5 кг"]
+    forbidden: ["2,5 кг"]
+
+  - q: Какой анодный ток у пардус р?
+    route: pardus-r
+    docs: [pardus-r_passport, pardus-r_manual]
+    facts: ["0,15"]
+    forbidden: ["1,5 мА"]
+
+  - q: Размер фокусного пятна Пардус-У
+    route: pardus-u
+    docs: [pardus-u_passport, pardus-u_manual]
+    facts: ["0,6 мм"]
+    forbidden: ["0,2 мм"]
+
+  - q: Сколько снимков можно сделать на одном заряде Пардус-Р?
+    route: pardus-r
+    docs: [pardus-r_passport, pardus-r_manual]
+    facts: ["250"]
+    forbidden: ["100 шт"]
+
+  - q: Сколько снимков делает Пардус-У от полностью заряженного аккумулятора?
+    route: pardus-u
+    docs: [pardus-u_passport, pardus-u_manual]
+    facts: ["100"]
+    forbidden: ["250"]
+
+  - q: Какие габаритные размеры у Пардус-Р?
+    route: pardus-r
+    docs: [pardus-r_passport, pardus-r_manual]
+    facts: ["330", "200", "130"]
+
+  - q: Какое минимальное кожно-фокусное расстояние для Пардус-У?
+    route: pardus-u
+    docs: [pardus-u_passport, pardus-u_manual]
+    facts: ["20 см"]
+
+  - q: За сколько заряжается аккумулятор Пардус-У?
+    route: pardus-u
+    docs: [pardus-u_manual]
+    facts: ["4 час"]
+
+  # ── сравнение ──
+  - q: Чем Пардус-Р отличается от Пардус-У?
+    route: both
+    docs: [pardus-r_passport, pardus-r_manual, pardus-u_passport, pardus-u_manual]
+    facts: ["65", "70", "2,5", "3,5"]
+
+  - q: Какой из аппаратов легче?
+    route: both
+    docs: [pardus-r_passport, pardus-r_manual]
+    facts: ["Пардус-Р", "2,5"]
+
+  # ── регистрационные данные ──
+  - q: Какой номер регистрационного удостоверения у Пардус-Р?
+    route: pardus-r
+    docs: [pardus-r_registry]
+    facts: ["Г004-00110-00/02416525"]
+    forbidden: ["04753046"]
+
+  - q: Номер РУ Пардус-У и дата регистрации
+    route: pardus-u
+    docs: [pardus-u_registry]
+    facts: ["Г004-00110-00/04753046", "07.04.2026"]
+
+  - q: Какой класс потенциального риска у Пардус-У?
+    route: pardus-u
+    docs: [pardus-u_registry]
+    facts: ["2б"]
+
+  - q: По каким ТУ выпускается Пардус-Р?
+    route: pardus-r
+    docs: [pardus-r_registry, pardus-r_manual, pardus-r_passport]
+    facts: ["26.60.11-113-52128258-2024"]
+
+  # ── назначение, безопасность ──
+  - q: Для каких исследований не предназначен Пардус-Р?
+    route: pardus-r
+    docs: [pardus-r_passport, pardus-r_manual]
+    facts: ["маммограф", "рентгеноскоп", "томограф", "ангиограф"]
+
+  - q: Можно ли использовать Пардус-У в педиатрии?
+    route: pardus-u
+    docs: [pardus-u_manual, pardus-u_passport]
+    facts: ["фильтр"]
+
+  - q: Какой срок службы у Пардус-Р?
+    route: pardus-r
+    docs: [pardus-r_manual, pardus-r_passport]
+    facts: ["3 л"]
+
+  - q: Какой гарантийный срок эксплуатации на Пардус-Р?
+    route: pardus-r
+    docs: [pardus-r_passport, pardus-r_manual]
+    facts: ["12 месяцев"]
+
+  - q: Как дезинфицировать Пардус-У?
+    route: pardus-u
+    docs: [pardus-u_manual]
+
+  - q: Что делать если Пардус-Р не включается?
+    route: pardus-r
+    docs: [pardus-r_manual]
+
+  - q: Что входит в комплект Пардус-У?
+    route: pardus-u
+    docs: [pardus-u_passport, pardus-u_registry, pardus-u_manual]
+    facts: ["Конус", "фильтр"]
+
+  # ── общие компоненты: детектор и ПО ──
+  - q: Какое разрешение у детектора FRV1417W?
+    route: common
+    docs: [pardus-r_manual, pardus-u_manual, detector_manual]
+    facts: ["2500", "3052"]
+
+  - q: Как отправить снимок на PACS?
+    route: common
+    docs: [futureview_manual]
+
+  - q: Как зарегистрировать лицензию FutureView?
+    route: common
+    docs: [futureview_manual]
+
+  - q: Как настроить DICOM удаленный узел?
+    route: common
+    docs: [futureview_manual]
+
+  # ── аппарат не назван — бот должен переспросить ──
+  - q: Какой диапазон анодного напряжения?
+    route: null
+
+  - q: Сколько весит аппарат?
+    route: null
+
+  # ── нет в документации ──
+  - q: Сколько стоит Пардус-У?
+    route: pardus-u
+    facts: ["нет"]

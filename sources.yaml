@@ -1,0 +1,89 @@
+# Реестр документов базы знаний.
+#
+# device:
+#   pardus-r — только «Пардус-Р»
+#   pardus-u — только «Пардус-У»
+#   common   — общее для обеих систем (детектор FRV1417W, ПО FutureView)
+#
+# headings:
+#   numbered — разделы вида «3.», «3.1.», «3.1.1.» (руководства по эксплуатации)
+#   caps     — заголовки ЗАГЛАВНЫМИ буквами без номеров (паспорта, РЭ детектора)
+#   none     — без деления на разделы (выписки из реестра, РУ)
+#
+# pages: какие страницы PDF брать (по умолчанию все), skip: какие пропустить
+# (оглавления, пустые бланки журналов, «Для заметок», нотариальные листы).
+# ocr: true — у PDF нет нормального текстового слоя, текст распознаётся tesseract.
+
+documents:
+  - id: pardus-r_manual
+    file: pardus-r_manual.pdf
+    device: pardus-r
+    doc_type: manual
+    title: Руководство по эксплуатации «Пардус-Р»
+    headings: numbered
+    skip: [1, 2, 3, 4, 51]
+
+  - id: pardus-r_passport
+    file: pardus-r_passport.pdf
+    device: pardus-r
+    doc_type: passport
+    title: Паспорт «Пардус-Р»
+    headings: caps
+    pages: [2, 14]
+
+  - id: pardus-r_registry
+    file: pardus-r_registry.pdf
+    device: pardus-r
+    doc_type: registry
+    title: Выписка из реестра медизделий (РУ) «Пардус-Р»
+    headings: none
+
+  - id: pardus-u_manual
+    file: pardus-u_manual.pdf
+    device: pardus-u
+    doc_type: manual
+    title: Руководство по эксплуатации «Пардус-У»
+    headings: numbered
+    skip: [1, 2, 3, 4, 87, 88, 89]
+
+  - id: pardus-u_passport
+    file: pardus-u_passport.pdf
+    device: pardus-u
+    doc_type: passport
+    title: Паспорт «Пардус-У»
+    headings: caps
+    pages: [2, 16]
+
+  - id: pardus-u_registry
+    file: pardus-u_registry.pdf
+    device: pardus-u
+    doc_type: registry
+    title: Выписка из реестра медизделий (РУ) «Пардус-У»
+    headings: none
+
+  - id: detector_manual
+    file: detector-frv1417w_manual.pdf
+    device: common
+    doc_type: detector_manual
+    title: Руководство по эксплуатации детектора FRV1417W
+    headings: caps
+    ocr: true
+    pages: [3, 44]          # стр. 45–100 — копия РЭ FutureView, 1–2 и 101–107 — нотариат
+
+  - id: detector_ru
+    file: detector-frv1417w_ru.pdf
+    device: common
+    doc_type: registration
+    title: Регистрационное удостоверение на детектор FRV1417W
+    headings: none
+    ocr: true
+
+  - id: futureview_manual
+    file: futureview_manual.pdf
+    device: common
+    doc_type: software_manual
+    title: Руководство по эксплуатации ПО FutureView
+    headings: numbered
+    numbered_caps_level1: false   # в этом РЭ заголовки 1-го уровня не капсом
+    ocr: true
+    skip: [1, 2, 3, 4, 5]

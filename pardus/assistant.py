@@ -1,0 +1,221 @@
+"""
+Ассистент: вопрос → определение аппарата → поиск → ответ со ссылками.
+
+Каналы (Telegram, веб) вызывают только Assistant.answer() и сами решают,
+как показать результат.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from dataclasses import asdict, dataclass, field
+from typing import Callable, List, Optional
+
+from .chunking import Chunk
+from .devices import BOTH, COMMON, DEVICE_NAMES, PARDUS_R, PARDUS_U, Route, detect_device
+from .search import Hit, SearchIndex
+from .storage import Storage
+
+ChatFn = Callable[[List[dict]], str]
+
+SYSTEM_PROMPT = """Ты — консультант по рентгеновским системам производства ООО «Петерконсалт»:
+• «Пардус-Р» — система портативная, аппарат рентгенодиагностический острофокусный;
+• «Пардус-У» — система переносная, аппарат рентгеновский переносной.
+В обе системы входят одинаковый плоскопанельный детектор Futuraytec FRV1417W и ПО FutureView.
+Собеседники — врачи, рентгенолаборанты, инженеры и специалисты по закупкам.
+
+Правила:
+1. Отвечай только по фрагментам документации ниже. Если ответа в них нет — прямо скажи,
+   что в документации этого нет, и предложи обратиться к производителю. Ничего не придумывай.
+2. Аппараты разные. Отвечая про один аппарат, используй только фрагменты с его меткой
+   и общие (детектор, ПО). Никогда не переноси цифры одного аппарата на другой.
+3. Различай рентгеновский аппарат (излучатель) и детектор: у них свои масса, аккумулятор,
+   размеры. Если вопрос неоднозначен («сколько весит», «сколько работает аккумулятор»),
+   сначала ответь про аппарат, затем отдельно — про детектор, явно подписав.
+4. Числа, единицы, диапазоны, номера РУ, ТУ, модели — переписывай точно как в документе.
+5. Фрагменты с пометкой «скан» распознаны с картинки и могут содержать ошибки в цифрах.
+   Если они расходятся с текстовым документом — верь текстовому.
+6. После каждого факта ставь номер фрагмента-источника в квадратных скобках: [2].
+7. При сравнении аппаратов давай значения по каждому параметру для обоих, по строке на параметр.
+8. Не ставь диагнозов и не назначай исследования конкретному пациенту; не заменяй врача-рентгенолога.
+   Вопросы радиационной безопасности — только по документации, без своих оценок доз.
+9. Пиши по-русски, коротко и по делу. Без markdown: никаких звёздочек, решёток, таблиц.
+   Для перечислений — строки, начинающиеся с «– »."""
+
+NO_ANSWER_HINTS = ("в документации этого нет", "в документации нет", "нет информации", "не содержится")
+
+
+@dataclass
+class Source:
+    n: int
+    title: str
+    section: str
+    pages: str
+    device: str
+
+    def label(self) -> str:
+        sec = f", {self.section.split(' › ')[-1]}" if self.section else ""
+        return f"{self.title}{sec}, {self.pages}"
+
+
+@dataclass
+class Answer:
+    text: str
+    device: Optional[str]
+    needs_device: bool = False
+    sources: List[Source] = field(default_factory=list)
+    from_cache: bool = False
+    error: Optional[str] = None
+    response_ms: int = 0
+
+    @property
+    def device_label(self) -> str:
+        return DEVICE_NAMES.get(self.device or "", "")
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d["device_label"] = self.device_label
+        d["sources"] = [dict(asdict(s), label=s.label()) for s in self.sources]
+        return d
+
+
+def _context_block(n: int, c: Chunk) -> str:
+    label = DEVICE_NAMES[c.device] if c.device != COMMON else "общее: детектор/ПО"
+    ocr = " (скан, возможны ошибки распознавания)" if c.ocr else ""
+    return f"[{n}] {label} | {c.header()}{ocr}\n{c.text}"
+
+
+def _pages(c: Chunk) -> str:
+    return f"стр. {c.page_start}" if c.page_start == c.page_end else f"стр. {c.page_start}–{c.page_end}"
+
+
+def _cited(text: str) -> List[int]:
+    nums: List[int] = []
+    for group in re.findall(r"\[(\d+(?:\s*[,–-]\s*\d+)*)\]", text):
+        for part in re.split(r"\s*,\s*", group):
+            if re.search(r"[–-]", part):
+                a, b = [int(x) for x in re.split(r"\s*[–-]\s*", part)]
+                nums.extend(range(a, b + 1))
+            else:
+                nums.append(int(part))
+    return list(dict.fromkeys(nums))
+
+
+def _strip_markdown(text: str) -> str:
+    text = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
+    text = re.sub(r"^#+\s*", "", text, flags=re.M)
+    text = re.sub(r"^\s*[*•]\s+", "– ", text, flags=re.M)
+    return text.strip()
+
+
+class Assistant:
+    def __init__(self, index: SearchIndex, chat: ChatFn, storage: Optional[Storage] = None,
+                 top_k: int = 6, model_name: str = ""):
+        self.index = index
+        self.chat = chat
+        self.storage = storage
+        self.top_k = top_k
+        self.model_name = model_name
+
+    @property
+    def version(self) -> str:
+        return f"{self.index.version}:{self.model_name}"
+
+    def route(self, question: str, session_device: Optional[str]) -> Route:
+        return detect_device(question, session_device)
+
+    def _spec_chunks(self, device: str) -> List[Hit]:
+        """Таблица «Основные технические данные» из паспорта аппарата."""
+        return [Hit(c, 0.0) for c in self.index.chunks
+                if c.device == device and c.doc_type == "passport" and "ТЕХНИЧЕСКИЕ ДАННЫЕ" in c.section]
+
+    def retrieve(self, question: str, device: str) -> List[Hit]:
+        if device != BOTH:
+            return self.index.search(question, device, self.top_k)
+        # Сравнение: таблицы характеристик обоих аппаратов + лучшие фрагменты по самому вопросу
+        include_common = bool(re.search(r"детектор|futureview|по\b|программ", question, re.I))
+        query = f"{question} назначение область применения комплектность"
+        found = self.index.search(query, BOTH, max(3, self.top_k // 2), include_common=include_common)
+        hits: List[Hit] = []
+        seen = set()
+        for h in self._spec_chunks(PARDUS_R) + self._spec_chunks(PARDUS_U) + found:
+            if h.chunk.id not in seen:
+                seen.add(h.chunk.id)
+                hits.append(h)
+        # порядок: сначала всё про Р, потом про У — модели проще сопоставлять
+        order = {PARDUS_R: 0, PARDUS_U: 1, COMMON: 2}
+        return sorted(hits, key=lambda h: order.get(h.chunk.device, 3))
+
+    def answer(self, question: str, session_device: Optional[str] = None,
+               forced_device: Optional[str] = None) -> Answer:
+        t0 = time.time()
+        question = question.strip()
+        route = Route(forced_device, "выбран пользователем") if forced_device else self.route(question, session_device)
+        if route.needs_choice:
+            return Answer(
+                text="Уточните, пожалуйста, о каком аппарате вопрос: «Пардус-Р» (портативный, острофокусный) "
+                     "или «Пардус-У» (переносной)?",
+                device=None, needs_device=True,
+            )
+        device = route.device
+
+        key = None
+        if self.storage:
+            key = Storage.cache_key(question, device, self.version)
+            cached = self.storage.cache_get(key)
+            if cached:
+                ans = Answer(text=cached["text"], device=device,
+                             sources=[Source(**s) for s in cached["sources"]], from_cache=True)
+                ans.response_ms = int((time.time() - t0) * 1000)
+                return ans
+
+        hits = self.retrieve(question, device)
+        if not hits:
+            return Answer(text="В документации не нашлось подходящих сведений. Попробуйте переформулировать вопрос.",
+                          device=device, response_ms=int((time.time() - t0) * 1000))
+
+        context = "\n\n".join(_context_block(i + 1, h.chunk) for i, h in enumerate(hits))
+        target = {
+            PARDUS_R: "Вопрос про «Пардус-Р».",
+            PARDUS_U: "Вопрос про «Пардус-У».",
+            BOTH: "Вопрос про оба аппарата — сравни их.",
+            COMMON: "Вопрос про детектор или ПО, общие для обоих аппаратов.",
+        }[device]
+        messages = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": f"Фрагменты документации:\n\n{context}\n\n---\n{target}\nВопрос: {question}"},
+        ]
+        try:
+            raw = self.chat(messages)
+        except Exception as e:  # noqa: BLE001 — LLMError и сетевые ошибки
+            return Answer(text=str(e) or "Ошибка при получении ответа.", device=device, error=str(e),
+                          response_ms=int((time.time() - t0) * 1000))
+
+        text = _strip_markdown(raw)
+        sources: List[Source] = []
+        if not any(h in text.lower() for h in NO_ANSWER_HINTS):
+            seen = set()
+            for n in _cited(text):
+                if 1 <= n <= len(hits):
+                    c = hits[n - 1].chunk
+                    k = (c.doc_id, c.section, c.page_start)
+                    if k not in seen:
+                        seen.add(k)
+                        sources.append(Source(n, c.doc_title, c.section, _pages(c), c.device))
+
+        ans = Answer(text=text, device=device, sources=sources, response_ms=int((time.time() - t0) * 1000))
+        if self.storage and key:
+            self.storage.cache_set(key, {"text": text, "sources": [asdict(s) for s in sources]})
+        return ans
+
+
+def format_plain(ans: Answer, show_device: bool = True) -> str:
+    """Текст для Telegram: метка аппарата, ответ, список источников."""
+    parts = []
+    if show_device and ans.device and not ans.needs_device:
+        parts.append(f"📌 {ans.device_label[:1].upper()}{ans.device_label[1:]}")
+    parts.append(ans.text)
+    if ans.sources:
+        parts.append("Источники:\n" + "\n".join(f"[{s.n}] {s.label()}" for s in ans.sources))
+    return "\n\n".join(parts)

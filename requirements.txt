@@ -1,0 +1,12 @@
+# Рантайм (сервер)
+openai>=1.45
+numpy>=1.26
+pyyaml>=6.0
+python-dotenv>=1.0
+python-telegram-bot>=21.0
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pydantic>=2.5
+
+# Тесты
+pytest>=8.0

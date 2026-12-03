@@ -1,0 +1,16 @@
+[Unit]
+Description=Pardus RAG web widget API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pardus
+WorkingDirectory=/opt/pardus
+ExecStart=/opt/pardus/.venv/bin/uvicorn pardus.api:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

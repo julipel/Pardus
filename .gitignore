@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Секреты
+.env
+
+# Рабочие данные сервера: эмбеддинги, кеш, журнал запросов
+data/
+
+# Промежуточные файлы сборки базы (кеш OCR)
+build/
+
+# Исходные PDF не публикуем (официальные документы производителя).
+# В репозитории — извлечённый текст в knowledge/.
+sources/*.pdf
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+*:Zone.Identifier
