@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from .assistant import Assistant
 from .config import Settings
+from .filelock import exclusive_lock
 from .llm import OpenAIClient
 from .search import SearchIndex, load_chunks
 from .storage import Storage
@@ -23,28 +24,44 @@ class App:
     assistant: Assistant
 
 
-def build_index(settings: Settings, llm: OpenAIClient) -> SearchIndex:
+def load_index(settings: Settings, llm: OpenAIClient) -> SearchIndex:
+    """Только загрузка. Без индекса или с устаревшим — работаем на BM25 и предупреждаем в логе."""
     chunks = load_chunks(settings.chunks_path)
-    log.info("Считаю эмбеддинги для %d фрагментов…", len(chunks))
-    return SearchIndex.build(chunks, llm.embed, settings.embedding_model, settings.index_dir)
+    index = SearchIndex.load(chunks, llm.embed, settings.embedding_model, settings.index_dir)
+    if index.is_stale:
+        log.warning("Индекс эмбеддингов не используется (%s). Поиск только BM25. "
+                    "Соберите индекс: python -m scripts.build_index", index.status)
+    return index
+
+
+def build_index(settings: Settings, llm: OpenAIClient) -> SearchIndex:
+    """Пересчитать эмбеддинги и атомарно записать индекс. Вызывается только из scripts.build_index.
+
+    Под файловой блокировкой: второй одновременный запуск получит LockBusy, а не испортит файл.
+    """
+    with exclusive_lock(settings.index_dir / ".build.lock"):
+        chunks = load_chunks(settings.chunks_path)
+        log.info("Считаю эмбеддинги для %d фрагментов…", len(chunks))
+        index = SearchIndex.build(chunks, llm.embed, settings.embedding_model)
+        path = index.save(settings.index_dir)
+        log.info("Индекс записан: %s", path)
+        return index
 
 
 def create_app(settings: Settings) -> App:
     llm = OpenAIClient(settings)
-    chunks = load_chunks(settings.chunks_path)
-    index = SearchIndex.load(chunks, llm.embed, settings.embedding_model, settings.index_dir)
-    if index.is_stale:
-        log.info("Индекс эмбеддингов отсутствует или устарел — пересобираю.")
-        index = build_index(settings, llm)
+    index = load_index(settings, llm)
     storage = Storage(settings.db_path)
     assistant = Assistant(index, llm.chat, storage, top_k=settings.top_k, model_name=settings.model_name)
-    log.info("Готово: %d фрагментов, индекс %s, модель %s", len(chunks), index.version, settings.model_name)
+    log.info("Готово: %d фрагментов, индекс %s (%s), модель %s",
+             len(index.chunks), index.version, index.status, settings.model_name)
     return App(settings, llm, index, storage, assistant)
 
 
-def reindex(app: App) -> int:
-    """Пересчитать эмбеддинги из knowledge/chunks.jsonl и сбросить кеш (для /reindex)."""
-    app.index = build_index(app.settings, app.llm)
-    app.assistant.index = app.index
+def reload_index(app: App) -> SearchIndex:
+    """Перечитать с диска фрагменты и индекс, собранный scripts.build_index (для /reindex), и сбросить кеш."""
+    index = load_index(app.settings, app.llm)
+    app.index = index
+    app.assistant.index = index
     app.storage.cache_clear()
-    return len(app.index.chunks)
+    return index

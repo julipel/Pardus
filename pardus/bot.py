@@ -28,7 +28,7 @@ from telegram.ext import (
 from .assistant import Answer, format_plain
 from .config import get_settings
 from .devices import BOTH, COMMON, DEVICE_NAMES, PARDUS_R, PARDUS_U
-from .factory import App, create_app, reindex
+from .factory import App, create_app, reload_index
 
 log = logging.getLogger("pardus.bot")
 
@@ -136,14 +136,16 @@ async def logs_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 async def reindex_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if not _is_admin(ctx, update):
         return
-    await update.message.reply_text("Пересчитываю эмбеддинги из knowledge/chunks.jsonl…")
+    # Индекс собирает только `python -m scripts.build_index` на сервере; здесь — перечитать его с диска.
     try:
-        n = await asyncio.to_thread(reindex, _app(ctx))
+        idx = await asyncio.to_thread(reload_index, _app(ctx))
     except Exception as e:  # noqa: BLE001
-        log.exception("reindex failed")
-        await update.message.reply_text(f"Ошибка переиндексации: {e}")
+        log.exception("reload index failed")
+        await update.message.reply_text(f"Ошибка загрузки индекса: {type(e).__name__}")
         return
-    await update.message.reply_text(f"Готово: {n} фрагментов, кеш ответов сброшен.")
+    await update.message.reply_text(
+        f"Индекс перечитан: {len(idx.chunks)} фрагментов, {idx.status}. Кеш ответов сброшен.\n"
+        "Процесс API перечитает индекс после перезапуска: sudo systemctl restart pardus-api")
 
 
 # ── вопросы ──
@@ -169,7 +171,7 @@ async def _answer(update: Update, ctx: ContextTypes.DEFAULT_TYPE, question: str,
     app.storage.log(
         channel="telegram", question=question, user_id=str(user.id), username=user.username or "",
         device=ans.device, answer=ans.text, sources=[s.label() for s in ans.sources],
-        from_cache=ans.from_cache, response_ms=ans.response_ms, error=ans.error,
+        from_cache=ans.from_cache, response_ms=ans.response_ms, error=ans.error, warning=ans.warning,
     )
 
 

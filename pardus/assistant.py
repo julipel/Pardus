@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
 
 from .chunking import Chunk
 from .devices import BOTH, COMMON, DEVICE_NAMES, PARDUS_R, PARDUS_U, Route, detect_device
@@ -67,6 +67,7 @@ class Answer:
     sources: List[Source] = field(default_factory=list)
     from_cache: bool = False
     error: Optional[str] = None
+    warning: Optional[str] = None      # ответ дан, но с деградацией (например, поиск только BM25)
     response_ms: int = 0
 
     @property
@@ -131,12 +132,20 @@ class Assistant:
                 if c.device == device and c.doc_type == "passport" and "ТЕХНИЧЕСКИЕ ДАННЫЕ" in c.section]
 
     def retrieve(self, question: str, device: str) -> List[Hit]:
+        return self._retrieve(question, device)[0]
+
+    def _retrieve(self, question: str, device: str) -> Tuple[List[Hit], Optional[str]]:
+        """Фрагменты и причина деградации (None — всё штатно). Вектор вопроса считается один раз."""
+        qvec, problem = self.index.embed_query(question)
+        return self._search(question, device, qvec), problem
+
+    def _search(self, question: str, device: str, qvec) -> List[Hit]:
         if device != BOTH:
-            return self.index.search(question, device, self.top_k)
+            return self.index.search(question, device, self.top_k, qvec=qvec)
         # Сравнение: таблицы характеристик обоих аппаратов + лучшие фрагменты по самому вопросу
         include_common = bool(re.search(r"детектор|futureview|по\b|программ", question, re.I))
         query = f"{question} назначение область применения комплектность"
-        found = self.index.search(query, BOTH, max(3, self.top_k // 2), include_common=include_common)
+        found = self.index.search(query, BOTH, max(3, self.top_k // 2), include_common=include_common, qvec=qvec)
         hits: List[Hit] = []
         seen = set()
         for h in self._spec_chunks(PARDUS_R) + self._spec_chunks(PARDUS_U) + found:
@@ -170,7 +179,7 @@ class Assistant:
                 ans.response_ms = int((time.time() - t0) * 1000)
                 return ans
 
-        hits = self.retrieve(question, device)
+        hits, warning = self._retrieve(question, device)
         if not hits:
             return Answer(text="В документации не нашлось подходящих сведений. Попробуйте переформулировать вопрос.",
                           device=device, response_ms=int((time.time() - t0) * 1000))
@@ -189,7 +198,9 @@ class Assistant:
         try:
             raw = self.chat(messages)
         except Exception as e:  # noqa: BLE001 — LLMError и сетевые ошибки
-            return Answer(text=str(e) or "Ошибка при получении ответа.", device=device, error=str(e),
+            # в журнал — причина (класс, HTTP-код, код OpenAI), а не текст для пользователя
+            return Answer(text=str(e) or "Ошибка при получении ответа.", device=device,
+                          error=getattr(e, "code", None) or type(e).__name__,
                           response_ms=int((time.time() - t0) * 1000))
 
         text = _strip_markdown(raw)
@@ -204,8 +215,9 @@ class Assistant:
                         seen.add(k)
                         sources.append(Source(n, c.doc_title, c.section, _pages(c), c.device))
 
-        ans = Answer(text=text, device=device, sources=sources, response_ms=int((time.time() - t0) * 1000))
-        if self.storage and key:
+        ans = Answer(text=text, device=device, sources=sources, warning=warning,
+                     response_ms=int((time.time() - t0) * 1000))
+        if self.storage and key and not warning:   # ответ по неполному поиску не кешируем
             self.storage.cache_set(key, {"text": text, "sources": [asdict(s) for s in sources]})
         return ans
 

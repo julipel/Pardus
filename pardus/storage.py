@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS logs (
     sources     TEXT,
     from_cache  INTEGER NOT NULL DEFAULT 0,
     response_ms INTEGER,
-    error       TEXT
+    error       TEXT,
+    warning     TEXT
 );
 CREATE INDEX IF NOT EXISTS logs_ts ON logs(ts);
 """
@@ -48,7 +49,13 @@ class Storage:
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(str(path), check_same_thread=False)
         self._conn.executescript(_SCHEMA)
+        self._migrate()
         self._conn.commit()
+
+    def _migrate(self) -> None:
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(logs)")}
+        if "warning" not in cols:
+            self._conn.execute("ALTER TABLE logs ADD COLUMN warning TEXT")
 
     # ── кеш ──
 
@@ -83,13 +90,14 @@ class Storage:
 
     def log(self, *, channel: str, question: str, user_id: str = "", username: str = "",
             device: Optional[str] = None, answer: str = "", sources: Optional[list] = None,
-            from_cache: bool = False, response_ms: int = 0, error: Optional[str] = None) -> None:
+            from_cache: bool = False, response_ms: int = 0, error: Optional[str] = None,
+            warning: Optional[str] = None) -> None:
         with self._lock:
             self._conn.execute(
-                "INSERT INTO logs(channel,user_id,username,question,device,answer,sources,from_cache,response_ms,error)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO logs(channel,user_id,username,question,device,answer,sources,from_cache,response_ms,"
+                "error,warning) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (channel, user_id, username, question, device, answer,
-                 json.dumps(sources or [], ensure_ascii=False), int(from_cache), response_ms, error),
+                 json.dumps(sources or [], ensure_ascii=False), int(from_cache), response_ms, error, warning),
             )
             self._conn.commit()
 

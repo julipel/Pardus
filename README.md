@@ -78,17 +78,21 @@ deploy/          systemd и nginx
 
 ## Запуск на сервере
 
-Нужен Python 3.10+.
+Нужен Python 3.12+ (Ubuntu 24.04, Debian 13).
+
+Репозиторий: https://github.com/julipel/Pardus.git. Пока исправления по ревью не слиты в `main`,
+разворачивайте ветку `review-fixes` (после слияния уберите `-b review-fixes`).
 
 ```bash
 sudo useradd -r -m -d /opt/pardus pardus          # если ещё нет
-sudo -u pardus git clone https://github.com/julipel/Pardus-R_rag_bot.git /opt/pardus
+sudo -u pardus git clone -b review-fixes https://github.com/julipel/Pardus.git /opt/pardus
 cd /opt/pardus
 sudo -u pardus python3 -m venv .venv
-sudo -u pardus .venv/bin/pip install -r requirements.txt
+sudo -u pardus .venv/bin/pip install --require-hashes -r requirements.lock
 sudo -u pardus cp env.example .env && sudo -u pardus nano .env      # ключи
 
 sudo -u pardus .venv/bin/python -m scripts.build_index             # эмбеддинги (меньше цента)
+sudo -u pardus .venv/bin/pip install -r requirements-dev.txt       # pytest — только для проверки
 sudo -u pardus .venv/bin/python -m pytest -q                       # тесты
 
 sudo cp deploy/pardus-bot.service deploy/pardus-api.service /etc/systemd/system/
@@ -128,7 +132,25 @@ python -m eval.run_eval                    # проверить маршрути
 На сервере после `git pull`:
 
 ```bash
+.venv/bin/pip install --require-hashes -r requirements.lock      # если менялся lock
 .venv/bin/python -m scripts.build_index && sudo systemctl restart pardus-bot pardus-api
+```
+
+Индекс эмбеддингов (`data/index/index.npz`) собирает только `scripts.build_index`: запись атомарная,
+второй одновременный запуск завершится с кодом 2. Сервисы индекс только загружают. Если его нет или он
+не соответствует `knowledge/chunks.jsonl` и модели эмбеддингов, они работают на одном BM25 и пишут
+предупреждение в журнал (`journalctl -u pardus-api | grep "Индекс эмбеддингов"`). Если OpenAI не отдал
+эмбеддинг вопроса, ответ строится по BM25, в журнале запросов у него заполнено поле `warning`.
+
+## Зависимости
+
+`requirements.in` — прямые зависимости с границами мажорных версий, `requirements.lock` — точные версии
+с хешами, на которых проходят тесты. Обновление:
+
+```bash
+pip install uv
+uv pip compile requirements.in --universal --python-version 3.12 --generate-hashes -o requirements.lock
+pip install --require-hashes -r requirements.lock && python -m pytest -q
 ```
 
 ## Проверка качества
@@ -150,7 +172,7 @@ python -m eval.run_eval --llm -v   # плюс ответы модели
 | `/device` | все | выбрать или сменить аппарат |
 | `/stats` | админы | запросы, кеш, ошибки, разбивка по аппаратам и каналам |
 | `/logs` | админы | журнал запросов в CSV |
-| `/reindex` | админы | пересчитать эмбеддинги и сбросить кеш |
+| `/reindex` | админы | перечитать индекс с диска (после `scripts.build_index`) и сбросить кеш |
 
 Админы задаются в `TELEGRAM_ADMIN_IDS`. CSV-журнал содержит тексты вопросов пользователей,
 передавайте его осторожно.

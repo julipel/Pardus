@@ -21,6 +21,7 @@ from pardus.assistant import Assistant, format_plain  # noqa: E402
 from pardus.config import get_settings  # noqa: E402
 from pardus.devices import detect_device  # noqa: E402
 from pardus.search import SearchIndex, load_chunks  # noqa: E402
+from pardus.textio import utf8_stdio  # noqa: E402
 
 
 def main() -> int:
@@ -29,6 +30,7 @@ def main() -> int:
     ap.add_argument("--llm", action="store_true")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
+    utf8_stdio()
 
     settings = get_settings()
     chunks = load_chunks(settings.chunks_path)
@@ -38,7 +40,7 @@ def main() -> int:
         llm = OpenAIClient(settings)
         index = SearchIndex.load(chunks, llm.embed, settings.embedding_model, settings.index_dir)
         if index.is_stale:
-            print("⚠ индекс эмбеддингов отсутствует/устарел — запустите python -m scripts.build_index")
+            print(f"⚠ {index.status} — запустите python -m scripts.build_index")
     else:
         index = SearchIndex(chunks)
     assistant = Assistant(index, llm.chat if llm else (lambda m: ""), None, top_k=settings.top_k)

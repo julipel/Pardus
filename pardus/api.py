@@ -93,7 +93,7 @@ async def chat(req: ChatRequest) -> ChatResponse:
         a.storage.log(
             channel="widget", question=message, user_id=session_id, device=ans.device, answer=ans.text,
             sources=[s.label() for s in ans.sources], from_cache=ans.from_cache,
-            response_ms=ans.response_ms, error=ans.error,
+            response_ms=ans.response_ms, error=ans.error, warning=ans.warning,
         )
     return ChatResponse(
         answer=ans.text,

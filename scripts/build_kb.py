@@ -6,7 +6,7 @@
     python -m scripts.build_kb --only pardus-u_manual
 
 После этого на сервере нужно пересчитать эмбеддинги:
-    python -m scripts.build_index      (или /reindex в Telegram)
+    python -m scripts.build_index      (затем рестарт сервисов или /reindex в Telegram)
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from pardus.ingest import (  # noqa: E402
     read_pages_md,
     write_pages_md,
 )
+from pardus.textio import utf8_stdio  # noqa: E402
 
 
 def main() -> None:
@@ -35,6 +36,7 @@ def main() -> None:
     ap.add_argument("--chunks-only", action="store_true", help="не трогать PDF, взять готовые knowledge/pages/*.md")
     ap.add_argument("--only", help="id документа из sources.yaml")
     args = ap.parse_args()
+    utf8_stdio()
 
     docs = load_manifest(ROOT / "sources.yaml")
     if args.only:
