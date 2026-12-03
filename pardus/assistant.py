@@ -41,6 +41,9 @@ SYSTEM_PROMPT = f"""Ты — консультант по рентгеновск�
 4. Числа, единицы, диапазоны, номера РУ, ТУ, модели — переписывай точно как в документе.
 5. Фрагменты с пометкой «скан» распознаны с картинки и могут содержать ошибки в цифрах.
    Если они расходятся с текстовым документом — верь текстовому.
+   Эталон характеристик аппарата — паспорт. Если паспорт и руководство по эксплуатации (РЭ)
+   расходятся (разные числа или формулировки, например «1,5 мА» и «не менее 1,5 мА»),
+   приведи обе формулировки, каждую со своим номером источника, и прямо скажи, что документы расходятся.
 6. После каждого факта ставь номер фрагмента-источника в квадратных скобках: [2].
 7. При сравнении аппаратов давай значения по каждому параметру для обоих, по строке на параметр.
 8. Не ставь диагнозов и не назначай исследования конкретному пациенту; не заменяй врача-рентгенолога.
@@ -88,6 +91,23 @@ class Answer:
         d["device_label"] = self.device_label
         d["sources"] = [dict(asdict(s), label=s.label()) for s in self.sources]
         return d
+
+
+# Решение владельца 1: эталон — паспорт. В контексте фрагменты паспорта идут первыми,
+# затем выписка из реестра, затем РЭ аппарата, затем документы детектора и ПО.
+DOC_PRIORITY = {"passport": 0, "registry": 1, "manual": 2}
+
+
+def order_by_source(hits: List[Hit], device_first: bool = False) -> List[Hit]:
+    """Устойчивая сортировка: внутри одного типа документа сохраняется порядок релевантности."""
+    dev = {PARDUS_R: 0, PARDUS_U: 1, COMMON: 2}
+
+    def key(item):
+        pos, h = item
+        d = dev.get(h.chunk.device, 3) if device_first else 0
+        return (d, DOC_PRIORITY.get(h.chunk.doc_type, 3), pos)
+
+    return [h for _, h in sorted(enumerate(hits), key=key)]
 
 
 def _context_block(n: int, c: Chunk) -> str:
@@ -151,7 +171,7 @@ class Assistant:
 
     def _search(self, question: str, device: str, qvec) -> List[Hit]:
         if device != BOTH:
-            return self.index.search(question, device, self.top_k, qvec=qvec)
+            return order_by_source(self.index.search(question, device, self.top_k, qvec=qvec))
         # Сравнение: таблицы характеристик обоих аппаратов + лучшие фрагменты по самому вопросу
         include_common = bool(re.search(r"детектор|futureview|по\b|программ", question, re.I))
         query = f"{question} назначение область применения комплектность"
@@ -162,9 +182,8 @@ class Assistant:
             if h.chunk.id not in seen:
                 seen.add(h.chunk.id)
                 hits.append(h)
-        # порядок: сначала всё про Р, потом про У — модели проще сопоставлять
-        order = {PARDUS_R: 0, PARDUS_U: 1, COMMON: 2}
-        return sorted(hits, key=lambda h: order.get(h.chunk.device, 3))
+        # порядок: сначала всё про Р, потом про У (модели проще сопоставлять), внутри — паспорт первым
+        return order_by_source(hits, device_first=True)
 
     def answer(self, question: str, session_device: Optional[str] = None,
                forced_device: Optional[str] = None) -> Answer:

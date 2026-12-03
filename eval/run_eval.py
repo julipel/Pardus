@@ -58,7 +58,7 @@ def main() -> int:
             retr_total += 1
             hits = assistant.retrieve(q, route.device)
             found = {h.chunk.doc_id for h in hits}
-            ok = bool(found & set(it["docs"]))
+            ok = bool(found & set(it["docs"])) and set(it.get("docs_all", [])) <= found
             retr_ok += ok
             line.append(f"{'✓' if ok else '✗'} поиск")
             if args.verbose or not ok:

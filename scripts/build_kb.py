@@ -22,19 +22,28 @@ sys.path.insert(0, str(ROOT))
 
 from pardus.chunking import chunk_document  # noqa: E402
 from pardus.ingest import (  # noqa: E402
+    apply_redactions,
     check_tools,
     extract_document,
     load_manifest,
+    load_redactions,
     read_pages_md,
     write_pages_md,
 )
 from pardus.textio import utf8_stdio  # noqa: E402
 
 
+def docs_to_extract(docs, force: bool = False):
+    """Документы, которые извлекаются из PDF заново: вычитанные вручную (edited) — только с --force."""
+    return [d for d in docs if force or not d.edited]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--chunks-only", action="store_true", help="не трогать PDF, взять готовые knowledge/pages/*.md")
     ap.add_argument("--only", help="id документа из sources.yaml")
+    ap.add_argument("--force", action="store_true",
+                    help="перезаписать из PDF и документы с edited: true (ручная вычитка будет потеряна)")
     args = ap.parse_args()
     utf8_stdio()
 
@@ -43,11 +52,17 @@ def main() -> None:
         docs = [d for d in docs if d.id == args.only]
     pages_dir = ROOT / "knowledge" / "pages"
 
+    redactions = load_redactions(ROOT / "sources.yaml")
     if not args.chunks_only:
-        check_tools(need_ocr=any(d.ocr for d in docs))
         for doc in docs:
-            print(f"→ {doc.id}: извлечение текста{' (OCR)' if doc.ocr else ''}…", flush=True)
-            pages = extract_document(doc, ROOT / "sources", ROOT / "build" / "ocr")
+            if doc not in docs_to_extract(docs, args.force):
+                print(f"· {doc.id}: вычитан вручную (edited: true) — из PDF не пересобираю, нужен --force")
+        docs = docs_to_extract(docs, args.force)
+        check_tools(need_ocr=any(d.ocr and d.extract == "tesseract" for d in docs))
+        for doc in docs:
+            how = f" (скан, {doc.extract})" if doc.ocr else ""
+            print(f"→ {doc.id}: извлечение текста{how}…", flush=True)
+            pages = extract_document(doc, ROOT / "sources", ROOT / "build" / "ocr", redactions)
             write_pages_md(doc, pages, pages_dir)
 
     all_docs = load_manifest(ROOT / "sources.yaml")
@@ -57,7 +72,9 @@ def main() -> None:
         if not md.exists():
             print(f"⚠ нет {md.relative_to(ROOT)} — пропускаю")
             continue
-        chunks.extend(chunk_document(doc, read_pages_md(md)))
+        # вычёркивание и здесь: .md могли поправить руками после извлечения
+        pages = {n: apply_redactions(t, redactions) for n, t in read_pages_md(md).items()}
+        chunks.extend(chunk_document(doc, pages))
 
     out = ROOT / "knowledge" / "chunks.jsonl"
     with out.open("w", encoding="utf-8") as f:

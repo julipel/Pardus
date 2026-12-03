@@ -120,36 +120,45 @@ def split_sections(doc: SourceDoc, pages: Dict[int, str]) -> List[_Section]:
     stack: Dict[int, str] = {}     # уровень → заголовок, для пути «2. … › 2.3. …»
     pending_caps: Optional[str] = None
 
-    for page in sorted(pages):
-        for line in pages[page].splitlines():
-            s = line.strip()
-            title: Optional[str] = None
+    items = [(page, line) for page in sorted(pages) for line in pages[page].splitlines()]
+    skip_next = False
+    for idx, (page, line) in enumerate(items):
+        if skip_next:                       # вторая строка заголовка уже вошла в него
+            skip_next = False
+            continue
+        s = line.strip()
+        title: Optional[str] = None
+        if doc.headings == "numbered":
+            hit = _numbered_heading(s, prev_num, doc.numbered_caps_level1)
+            if not hit and s.endswith(",") and idx + 1 < len(items):
+                # заголовок перенесён на вторую строку: «4.2.1. Детектор … цифровой,» + «модель FRV1417W»
+                nxt = items[idx + 1][1].strip()
+                if nxt and not _NUM_HEADING_RE.match(nxt):
+                    hit = _numbered_heading(f"{s} {nxt}", prev_num, doc.numbered_caps_level1)
+                    skip_next = bool(hit)
+            if hit:
+                prev_num, own = hit
+                level = len(prev_num)
+                stack = {k: v for k, v in stack.items() if k < level}
+                stack[level] = own
+                title = " › ".join(stack[k] for k in sorted(stack))
+            elif not prev_num and _is_caps_heading(s):
+                title = s                       # «ВВЕДЕНИЕ», «КОМПЛЕКТНОСТЬ» до раздела 1
+        elif doc.headings == "caps" and _is_caps_heading(s):
+            # заголовок из двух строк капсом склеиваем
+            cur = sections[-1]
+            if cur.lines == [] and cur.title and pending_caps:
+                cur.title = f"{cur.title} {s}"
+                continue
+            title = s
 
-            if doc.headings == "numbered":
-                hit = _numbered_heading(s, prev_num, doc.numbered_caps_level1)
-                if hit:
-                    prev_num, own = hit
-                    level = len(prev_num)
-                    stack = {k: v for k, v in stack.items() if k < level}
-                    stack[level] = own
-                    title = " › ".join(stack[k] for k in sorted(stack))
-                elif not prev_num and _is_caps_heading(s):
-                    title = s                       # «ВВЕДЕНИЕ», «КОМПЛЕКТНОСТЬ» до раздела 1
-            elif doc.headings == "caps" and _is_caps_heading(s):
-                # заголовок из двух строк капсом склеиваем
-                cur = sections[-1]
-                if cur.lines == [] and cur.title and pending_caps:
-                    cur.title = f"{cur.title} {s}"
-                    continue
-                title = s
-
-            if title:
-                sections.append(_Section(title=title, lines=[]))
-                pending_caps = title if doc.headings == "caps" else None
-            else:
-                if s:
-                    pending_caps = None
-                sections[-1].lines.append((page, line))
+        if title:
+            sections.append(_Section(title=title, lines=[]))
+            pending_caps = title if doc.headings == "caps" else None
+        else:
+            if s:
+                pending_caps = None
+            sections[-1].lines.append((page, line))
 
     return [s for s in sections if any(l.strip() for _, l in s.lines)]
 
@@ -201,6 +210,9 @@ def chunk_document(doc: SourceDoc, pages: Dict[int, str], max_chars: int = MAX_C
         for part in _pack(_paragraph_blocks(section.lines), max_chars):
             text = "\n".join(l for _, l in part).strip()
             text = re.sub(r"\n{2,}", "\n", text)
+            if text and len(text) < 30 and section.title:
+                # короткий раздел («ВОЗМОЖНЫЕ НЕЖЕЛАТЕЛЬНЫЕ ЯВЛЕНИЯ: Не обнаружено») — с заголовком он содержателен
+                text = f"{section.title.split(' › ')[-1]}: {text}"
             if len(text) < 30:
                 continue
             page_nums = [p for p, l in part if l.strip()]
