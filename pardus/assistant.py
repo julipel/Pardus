@@ -16,7 +16,8 @@ from typing import Callable, List, Optional, Tuple
 from .chunking import Chunk
 from .contacts import DISTRIBUTOR_EMAIL, DISTRIBUTOR_LINE, DISTRIBUTOR_NAME, DISTRIBUTOR_URL
 from .devices import BOTH, COMMON, DEVICE_NAMES, PARDUS_R, PARDUS_U, Route, detect_device
-from .llm import LLMError
+from .limits import LLMBudget
+from .llm import LLMError, extra_call_gate
 from .search import Hit, SearchIndex, is_detector_section
 from .storage import Storage
 
@@ -52,6 +53,8 @@ SYSTEM_PROMPT = f"""Ты — консультант по рентгеновск�
    Для перечислений — строки, начинающиеся с «– »."""
 
 GENERIC_ERROR = "Не удалось получить ответ, попробуйте позже."
+BUSY_NOW = ("Сейчас консультанту задают слишком много вопросов. Попробуйте через минуту "
+            "или обратитесь напрямую. " + DISTRIBUTOR_LINE + ".")
 BUDGET_EXCEEDED = ("Сегодня консультант исчерпал дневной лимит ответов. Попробуйте завтра "
                    "или обратитесь напрямую. " + DISTRIBUTOR_LINE + ".")
 
@@ -176,13 +179,16 @@ def _strip_markdown(text: str) -> str:
 
 class Assistant:
     def __init__(self, index: SearchIndex, chat: ChatFn, storage: Optional[Storage] = None,
-                 top_k: int = 6, model_name: str = "", daily_llm_limit: int = 0):
+                 top_k: int = 6, model_name: str = "", daily_llm_limit: int = 0,
+                 budget: Optional[LLMBudget] = None):
         self.index = index
         self.chat = chat
         self.storage = storage
         self.top_k = top_k
         self.model_name = model_name
         self.daily_llm_limit = daily_llm_limit
+        # Н6: бюджет по каналам; без явного — только общий суточный лимит, как раньше
+        self.budget = budget or LLMBudget(storage, daily_llm_limit)
 
     @property
     def version(self) -> str:
@@ -240,7 +246,7 @@ class Assistant:
         return order_by_source(hits, device_first=True)
 
     def answer(self, question: str, session_device: Optional[str] = None,
-               forced_device: Optional[str] = None) -> Answer:
+               forced_device: Optional[str] = None, channel: str = "web") -> Answer:
         t0 = time.time()
         question = question.strip()
         route = self.resolve_route(question, session_device, forced_device)
@@ -265,9 +271,10 @@ class Assistant:
                 return ans
 
         # Суточный бюджет — до эмбеддинга и модели: исчерпан — не тратим ничего.
-        if self.storage and not self.storage.try_consume_llm(self.daily_llm_limit):
-            return Answer(text=BUDGET_EXCEEDED, device=device, error="daily_llm_limit",
-                          response_ms=int((time.time() - t0) * 1000), remember_device=remember)
+        refused = self.budget.consume(channel)
+        if refused:
+            return Answer(text=BUSY_NOW if refused == LLMBudget.PER_MINUTE else BUDGET_EXCEEDED, device=device,
+                          error=refused, response_ms=int((time.time() - t0) * 1000), remember_device=remember)
 
         hits, warning = self._retrieve(question, device)
         if not hits:
@@ -285,6 +292,7 @@ class Assistant:
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": f"Фрагменты документации:\n\n{context}\n\n---\n{target}\nВопрос: {question}"},
         ]
+        gate = extra_call_gate.set(lambda: self.budget.consume(channel) is None)
         try:
             raw = self.chat(messages)
         except Exception as e:  # noqa: BLE001 — LLMError и любые неожиданные ошибки
@@ -294,6 +302,8 @@ class Assistant:
             return Answer(text=(str(e) if isinstance(e, LLMError) else "") or GENERIC_ERROR, device=device,
                           error=getattr(e, "code", None) or type(e).__name__,
                           response_ms=int((time.time() - t0) * 1000), remember_device=remember)
+        finally:
+            extra_call_gate.reset(gate)
 
         text = _strip_markdown(raw)
         sources: List[Source] = []

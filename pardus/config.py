@@ -49,6 +49,9 @@ class Settings:
     # ── защита от злоупотреблений ──
     allowed_origins: Tuple[str, ...] = ()  # CORS: сайты, где встроен виджет; пусто — только свой домен
     daily_llm_limit: int = 300             # вызовов модели в сутки на бота и API вместе; 0 — без лимита
+    daily_llm_limit_web: int = 200         # из них виджету не больше (атака на виджет не отключает бота); 0 — без своего
+    daily_llm_limit_telegram: int = 0      # из них боту не больше; 0 — без своего (остаток общего)
+    web_llm_per_minute: int = 10           # вызовов модели в минуту от виджета всего, со всех IP; 0 — без потолка
     rate_per_minute: int = 6               # вопросов с одного IP / от одного пользователя Telegram
     rate_per_day: int = 120
     session_per_minute: int = 4            # вопросов в одной сессии виджета
@@ -80,6 +83,9 @@ class Settings:
             db_path=Path(e("DB_PATH", str(cls.db_path))),
             allowed_origins=_list(e("ALLOWED_ORIGINS")),
             daily_llm_limit=int(e("DAILY_LLM_LIMIT", str(cls.daily_llm_limit))),
+            daily_llm_limit_web=int(e("DAILY_LLM_LIMIT_WEB", str(cls.daily_llm_limit_web))),
+            daily_llm_limit_telegram=int(e("DAILY_LLM_LIMIT_TELEGRAM", str(cls.daily_llm_limit_telegram))),
+            web_llm_per_minute=int(e("WEB_LLM_PER_MINUTE", str(cls.web_llm_per_minute))),
             rate_per_minute=int(e("RATE_PER_MINUTE", str(cls.rate_per_minute))),
             rate_per_day=int(e("RATE_PER_DAY", str(cls.rate_per_day))),
             session_per_minute=int(e("SESSION_PER_MINUTE", str(cls.session_per_minute))),

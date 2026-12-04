@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from .assistant import Assistant
 from .config import Settings
 from .filelock import exclusive_lock
+from .limits import LLMBudget
 from .llm import OpenAIClient
 from .search import SearchIndex, load_chunks
 from .storage import Storage
@@ -48,6 +49,13 @@ def build_index(settings: Settings, llm: OpenAIClient) -> SearchIndex:
         return index
 
 
+def make_budget(settings: Settings, storage: Storage) -> LLMBudget:
+    """Суточный бюджет: общий и по каналам, плюс потолок в минуту для виджета (Н6)."""
+    return LLMBudget(storage, settings.daily_llm_limit,
+                     per_channel={"web": settings.daily_llm_limit_web, "telegram": settings.daily_llm_limit_telegram},
+                     per_minute={"web": settings.web_llm_per_minute})
+
+
 def create_app(settings: Settings) -> App:
     settings.validate_for_service()
     llm = OpenAIClient(settings)
@@ -55,7 +63,7 @@ def create_app(settings: Settings) -> App:
     storage = Storage(settings.db_path, salt=settings.log_salt, retention_days=settings.log_retention_days,
                       cache_ttl_days=settings.cache_ttl_days)
     assistant = Assistant(index, llm.chat, storage, top_k=settings.top_k, model_name=settings.model_name,
-                          daily_llm_limit=settings.daily_llm_limit)
+                          daily_llm_limit=settings.daily_llm_limit, budget=make_budget(settings, storage))
     if settings.daily_llm_limit <= 0:
         log.warning("DAILY_LLM_LIMIT=0: суточного лимита вызовов модели нет")
     log.info("Готово: %d фрагментов, индекс %s (%s), модель %s",

@@ -47,6 +47,13 @@ CREATE TABLE IF NOT EXISTS usage (
     day       TEXT PRIMARY KEY,
     llm_calls INTEGER NOT NULL DEFAULT 0
 );
+-- Н6: счётчик вызовов модели по каналам (telegram / web); usage выше — старый общий, не используется
+CREATE TABLE IF NOT EXISTS llm_usage (
+    day     TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    calls   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, channel)
+);
 """
 
 _DASHES = dict.fromkeys(map(ord, "‐‑‒–—―−﹘﹣－"), "-")
@@ -158,28 +165,40 @@ class Storage:
 
     # ── суточный бюджет вызовов модели (общий для всех процессов) ──
 
-    def try_consume_llm(self, limit: int) -> bool:
-        """Атомарно увеличить счётчик сегодняшних вызовов, если он меньше limit. limit ≤ 0 — без лимита."""
+    def try_consume_llm(self, limit: int, channel: str = "all", channel_limit: int = 0) -> bool:
+        """Атомарно засчитать вызов модели, если сегодня не превышен ни общий limit (все каналы вместе),
+        ни channel_limit этого канала. 0 — без ограничения. Общий счётчик в SQLite: бот и API — разные процессы."""
         day = _utc_day()
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
-                self._conn.execute("INSERT OR IGNORE INTO usage(day, llm_calls) VALUES (?, 0)", (day,))
-                if limit > 0:
-                    cur = self._conn.execute(
-                        "UPDATE usage SET llm_calls = llm_calls + 1 WHERE day=? AND llm_calls < ?", (day, limit))
-                else:
-                    cur = self._conn.execute("UPDATE usage SET llm_calls = llm_calls + 1 WHERE day=?", (day,))
+                total = self._conn.execute(
+                    "SELECT COALESCE(SUM(calls), 0) FROM llm_usage WHERE day=?", (day,)).fetchone()[0]
+                own = self._conn.execute(
+                    "SELECT COALESCE(SUM(calls), 0) FROM llm_usage WHERE day=? AND channel=?",
+                    (day, channel)).fetchone()[0]
+                ok = not (limit > 0 and total >= limit) and not (channel_limit > 0 and own >= channel_limit)
+                if ok:
+                    self._conn.execute(
+                        "INSERT INTO llm_usage(day, channel, calls) VALUES (?, ?, 1) "
+                        "ON CONFLICT(day, channel) DO UPDATE SET calls = calls + 1", (day, channel))
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
                 raise
-        return cur.rowcount == 1
+        return ok
 
-    def llm_calls_today(self) -> int:
+    def llm_calls_today(self, channel: Optional[str] = None) -> int:
+        sql, args = "SELECT COALESCE(SUM(calls), 0) FROM llm_usage WHERE day=?", [_utc_day()]
+        if channel:
+            sql, args = sql + " AND channel=?", args + [channel]
         with self._lock:
-            row = self._conn.execute("SELECT llm_calls FROM usage WHERE day=?", (_utc_day(),)).fetchone()
-        return row[0] if row else 0
+            return self._conn.execute(sql, args).fetchone()[0]
+
+    def llm_calls_by_channel(self) -> dict:
+        with self._lock:
+            return dict(self._conn.execute(
+                "SELECT channel, calls FROM llm_usage WHERE day=? ORDER BY channel", (_utc_day(),)).fetchall())
 
     # ── журнал ──
 
@@ -205,6 +224,7 @@ class Storage:
             cur = self._conn.execute("DELETE FROM logs WHERE ts < datetime('now', ?)",
                                      (f"-{int(self.retention_days)} days",))
             self._conn.execute("DELETE FROM usage WHERE day < date('now', '-400 days')")
+            self._conn.execute("DELETE FROM llm_usage WHERE day < date('now', '-400 days')")
             self._conn.commit()
             self._last_purge = time.time()
         return cur.rowcount
@@ -222,7 +242,8 @@ class Storage:
             cache_size = c.execute("SELECT COUNT(*) FROM cache").fetchone()[0]
         return dict(total=total, from_cache=cached, errors=errors, users=users, by_device=by_device,
                     by_channel=by_channel, avg_ms=int(avg_ms or 0), cache_size=cache_size,
-                    llm_calls_today=self.llm_calls_today())
+                    llm_calls_today=self.llm_calls_today(),
+                    llm_calls_by_channel=self.llm_calls_by_channel())
 
     def export_csv(self) -> bytes:
         with self._lock:
