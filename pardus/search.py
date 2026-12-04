@@ -72,7 +72,9 @@ _SYNONYMS = {
     r"дезинф|продезинф|протир|чист|мыть": "очистка дезинфекция",
     r"заряд|батаре|аккум": "аккумуляторная батарея зарядка",
     r"напряжен|\bкв\b|киловольт": "анодное напряжение кВ",
-    r"\bток\b|\bма\b|миллиампер": "анодный ток мА",
+    r"\bток\b(?!\s+(потреблени|утечк))|\bма\b|миллиампер": "анодный ток мА",
+    r"потреблени|потребля": "электрические характеристики вход",
+    r"разрешени\w* (у |of )?(детектор|изображени|снимк)|пиксел": "разрешение изображения пикселей шаг пикселя",
     r"дет(ей|и|ск)|ребен|педиатр": "педиатрия дети фильтр",
     r"\bру\b|регистрац|удостоверен": "регистрационное удостоверение регистрационный номер",
     r"гаранти": "гарантийный срок гарантия",
@@ -88,7 +90,7 @@ _DEVICE_MENTION_RE = re.compile(r"(пардус\w*|pardus)[\s\-–—«»\"]*[р
 
 def prepare_query(question: str) -> str:
     """Убрать название аппарата (фильтр по нему уже есть) и добавить термины документации."""
-    q = _DEVICE_MENTION_RE.sub(" ", question)
+    q = _DEVICE_MENTION_RE.sub(" ", question.replace("ё", "е").replace("Ё", "Е"))   # «тяжёлый» → «тяжел»
     extra = [terms for rx, terms in _SYNONYMS.items() if re.search(rx, q, re.I)]
     return " ".join([q] + extra)
 
@@ -132,6 +134,13 @@ def chunks_fingerprint(chunks: List[Chunk], model: str) -> str:
     for c in chunks:
         h.update(embedding_text(c).encode())
     return h.hexdigest()[:16]
+
+
+def is_detector_section(c: Chunk) -> bool:
+    """Раздел текстового РЭ аппарата о детекторе (характеристики, батарея, маркировка, неисправности).
+    Детектор у обоих аппаратов один и тот же, поэтому такие разделы годятся и для вопросов «про детектор»:
+    в них цифры набраны текстом, а не распознаны со скана (№6)."""
+    return c.device in (PARDUS_R, PARDUS_U) and c.doc_type == "manual" and not c.ocr         and "детектор" in c.section.lower()
 
 
 @dataclass
@@ -291,6 +300,6 @@ class SearchIndex:
         allowed = allowed_devices(device)
         if not include_common and device != COMMON:
             allowed = allowed - {COMMON}
-        mask = np.array([c.device in allowed for c in self.chunks])
+        mask = np.array([c.device in allowed or (device == COMMON and is_detector_section(c)) for c in self.chunks])
         order = self._ranked(query, mask, qvec)[:top_k]
         return [Hit(self.chunks[i], 0.0) for i in order]

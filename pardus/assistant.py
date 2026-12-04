@@ -17,7 +17,7 @@ from .chunking import Chunk
 from .contacts import DISTRIBUTOR_EMAIL, DISTRIBUTOR_LINE, DISTRIBUTOR_NAME, DISTRIBUTOR_URL
 from .devices import BOTH, COMMON, DEVICE_NAMES, PARDUS_R, PARDUS_U, Route, detect_device
 from .llm import LLMError
-from .search import Hit, SearchIndex
+from .search import Hit, SearchIndex, is_detector_section
 from .storage import Storage
 
 ChatFn = Callable[[List[dict]], str]
@@ -81,6 +81,7 @@ class Answer:
     error: Optional[str] = None
     warning: Optional[str] = None      # ответ дан, но с деградацией (например, поиск только BM25)
     response_ms: int = 0
+    remember_device: Optional[str] = None   # что канал должен запомнить как аппарат сессии (None — не менять)
 
     @property
     def device_label(self) -> str:
@@ -110,8 +111,31 @@ def order_by_source(hits: List[Hit], device_first: bool = False) -> List[Hit]:
     return [h for _, h in sorted(enumerate(hits), key=key)]
 
 
-def _context_block(n: int, c: Chunk) -> str:
-    label = DEVICE_NAMES[c.device] if c.device != COMMON else "общее: детектор/ПО"
+# Вопрос о числовом параметре аппарата — в контекст добавляется таблица технических данных паспорта.
+_SPEC_QUESTION_RE = re.compile(
+    r"(\bвес|\bмасс|тяжел|тяжёл|габарит|размер|\bкв\b|кв\b|киловольт|напряжени|анодн|\bток|\bма\b|\bмас\b|"
+    r"фокус|снимк|заряд|аккумулятор|батаре|экспозиц|мощност|расстояни|\bкфр\b|дальномер|фильтр|"
+    r"ослаблени|\bспо\b|трубк|характеристик|параметр|диапазон|сколько|время|частот|температур)",
+    re.I,
+)
+
+
+def _dedupe(hits: List[Hit]) -> List[Hit]:
+    seen, out = set(), []
+    for h in hits:
+        if h.chunk.id not in seen:
+            seen.add(h.chunk.id)
+            out.append(h)
+    return out
+
+
+def _context_block(n: int, c: Chunk, route: Optional[str] = None) -> str:
+    if c.device == COMMON:
+        label = "общее: детектор/ПО"
+    elif route == COMMON and is_detector_section(c):
+        label = f"общее: детектор (из РЭ «{DEVICE_NAMES[c.device]}»)"
+    else:
+        label = DEVICE_NAMES[c.device]
     ocr = " (скан, возможны ошибки распознавания)" if c.ocr else ""
     return f"[{n}] {label} | {c.header()}{ocr}\n{c.text}"
 
@@ -120,16 +144,24 @@ def _pages(c: Chunk) -> str:
     return f"стр. {c.page_start}" if c.page_start == c.page_end else f"стр. {c.page_start}–{c.page_end}"
 
 
-def _cited(text: str) -> List[int]:
+MAX_CITED_RANGE = 20
+
+
+def _cited(text: str, limit: Optional[int] = None) -> List[int]:
+    """Номера ссылок [n], [n, m], [a–b]. Диапазон обрезается до 1..limit, а слишком широкий
+    (шире MAX_CITED_RANGE) отбрасывается: «[1-999999999]» из ответа модели не должен съесть память (№12)."""
     nums: List[int] = []
     for group in re.findall(r"\[(\d+(?:\s*[,–-]\s*\d+)*)\]", text):
         for part in re.split(r"\s*,\s*", group):
             if re.search(r"[–-]", part):
                 a, b = [int(x) for x in re.split(r"\s*[–-]\s*", part)]
-                nums.extend(range(a, b + 1))
+                if b - a > MAX_CITED_RANGE:
+                    continue
+                hi = b if limit is None else min(b, limit)
+                nums.extend(range(max(a, 1), hi + 1))
             else:
                 nums.append(int(part))
-    return list(dict.fromkeys(nums))
+    return list(dict.fromkeys(n for n in nums if limit is None or 1 <= n <= limit))
 
 
 def _strip_markdown(text: str) -> str:
@@ -156,6 +188,16 @@ class Assistant:
     def route(self, question: str, session_device: Optional[str]) -> Route:
         return detect_device(question, session_device)
 
+    def resolve_route(self, question: str, session_device: Optional[str] = None,
+                      forced_device: Optional[str] = None) -> Route:
+        """Маршрут с учётом кнопки. Кнопка (forced) отвечает на переспрос, но аппарат, уверенно названный
+        в самом тексте, важнее: иначе клиент API получит цифры Р на вопрос «Сколько весит Пардус-У?» (№47)."""
+        route = self.route(question, session_device)
+        if forced_device and not route.named:
+            route = Route(forced_device, "выбран пользователем",
+                          remember=forced_device in (PARDUS_R, PARDUS_U, BOTH))
+        return route
+
     def _spec_chunks(self, device: str) -> List[Hit]:
         """Таблица «Основные технические данные» из паспорта аппарата."""
         return [Hit(c, 0.0) for c in self.index.chunks
@@ -170,10 +212,19 @@ class Assistant:
         return self._search(question, device, qvec), problem
 
     def _search(self, question: str, device: str, qvec) -> List[Hit]:
+        if device in (PARDUS_R, PARDUS_U):
+            found = self.index.search(question, device, self.top_k, qvec=qvec)
+            # Вопрос о параметре аппарата: таблица паспорта (эталон) всегда в контексте, иначе BM25
+            # может поднять таблицы детектора и сумки, а 3,5 кг из паспорта не попадёт вовсе (№10).
+            if _SPEC_QUESTION_RE.search(question):
+                found = _dedupe(self._spec_chunks(device) + found)
+            return order_by_source(found)
         if device != BOTH:
             return order_by_source(self.index.search(question, device, self.top_k, qvec=qvec))
         # Сравнение: таблицы характеристик обоих аппаратов + лучшие фрагменты по самому вопросу
-        include_common = bool(re.search(r"детектор|futureview|по\b|программ", question, re.I))
+        # «ПО» — только заглавными: предлог «по» («сравните по массе») не тянет детектор и ПО в сравнение (№45)
+        include_common = bool(re.search(r"детектор|futureview|программ", question, re.I)
+                              or re.search(r"\bПО\b", question))
         query = f"{question} назначение область применения комплектность"
         found = self.index.search(query, BOTH, max(3, self.top_k // 2), include_common=include_common, qvec=qvec)
         hits: List[Hit] = []
@@ -189,7 +240,7 @@ class Assistant:
                forced_device: Optional[str] = None) -> Answer:
         t0 = time.time()
         question = question.strip()
-        route = Route(forced_device, "выбран пользователем") if forced_device else self.route(question, session_device)
+        route = self.resolve_route(question, session_device, forced_device)
         if route.needs_choice:
             return Answer(
                 text="Уточните, пожалуйста, о каком аппарате вопрос: «Пардус-Р» (портативный, острофокусный) "
@@ -197,6 +248,7 @@ class Assistant:
                 device=None, needs_device=True,
             )
         device = route.device
+        remember = device if route.remember else None
 
         key = None
         if self.storage:
@@ -204,21 +256,22 @@ class Assistant:
             cached = self.storage.cache_get(key)
             if cached:
                 ans = Answer(text=cached["text"], device=device,
-                             sources=[Source(**s) for s in cached["sources"]], from_cache=True)
+                             sources=[Source(**s) for s in cached["sources"]], from_cache=True,
+                             remember_device=remember)
                 ans.response_ms = int((time.time() - t0) * 1000)
                 return ans
 
         # Суточный бюджет — до эмбеддинга и модели: исчерпан — не тратим ничего.
         if self.storage and not self.storage.try_consume_llm(self.daily_llm_limit):
             return Answer(text=BUDGET_EXCEEDED, device=device, error="daily_llm_limit",
-                          response_ms=int((time.time() - t0) * 1000))
+                          response_ms=int((time.time() - t0) * 1000), remember_device=remember)
 
         hits, warning = self._retrieve(question, device)
         if not hits:
             return Answer(text="В документации не нашлось подходящих сведений. Попробуйте переформулировать вопрос.",
-                          device=device, response_ms=int((time.time() - t0) * 1000))
+                          device=device, response_ms=int((time.time() - t0) * 1000), remember_device=remember)
 
-        context = "\n\n".join(_context_block(i + 1, h.chunk) for i, h in enumerate(hits))
+        context = "\n\n".join(_context_block(i + 1, h.chunk, device) for i, h in enumerate(hits))
         target = {
             PARDUS_R: "Вопрос про «Пардус-Р».",
             PARDUS_U: "Вопрос про «Пардус-У».",
@@ -237,13 +290,14 @@ class Assistant:
             log.error("Ответ не получен: %s", getattr(e, "code", None) or type(e).__name__)
             return Answer(text=(str(e) if isinstance(e, LLMError) else "") or GENERIC_ERROR, device=device,
                           error=getattr(e, "code", None) or type(e).__name__,
-                          response_ms=int((time.time() - t0) * 1000))
+                          response_ms=int((time.time() - t0) * 1000), remember_device=remember)
 
         text = _strip_markdown(raw)
         sources: List[Source] = []
-        if not any(h in text.lower() for h in NO_ANSWER_HINTS):
+        refusal = any(h in text.lower() for h in NO_ANSWER_HINTS)
+        if not refusal:
             seen = set()
-            for n in _cited(text):
+            for n in _cited(text, len(hits)):
                 if 1 <= n <= len(hits):
                     c = hits[n - 1].chunk
                     k = (c.doc_id, c.section, c.page_start)
@@ -252,8 +306,10 @@ class Assistant:
                         sources.append(Source(n, c.doc_title, c.section, _pages(c), c.device))
 
         ans = Answer(text=text, device=device, sources=sources, warning=warning,
-                     response_ms=int((time.time() - t0) * 1000))
-        if self.storage and key and not warning:   # ответ по неполному поиску не кешируем
+                     response_ms=int((time.time() - t0) * 1000), remember_device=remember)
+        # В кеш — только полноценный ответ: не по неполному поиску, не отказ, со ссылками на фрагменты (№8).
+        # Отказ или ответ без источников мог быть случайным сбоем модели — следующий вопрос спросит её снова.
+        if self.storage and key and not warning and not refusal and sources:
             self.storage.cache_set(key, {"text": text, "sources": [asdict(s) for s in sources]})
         return ans
 

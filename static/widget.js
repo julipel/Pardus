@@ -443,7 +443,8 @@
           addChoices(message);
           return;
         }
-        if (data.device && data.device !== 'common') setDevice(data.device);
+        // сервер говорит, что запомнить: сравнение без названий и вопрос про детектор сессию не меняют
+        if (data.remember_device) setDevice(data.remember_device);
         addMessage('bot', data.answer, data.sources || [], data.device_label);
       })
       .catch(function (err) {

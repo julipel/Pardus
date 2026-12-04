@@ -52,7 +52,8 @@ def create_app(settings: Settings) -> App:
     settings.validate_for_service()
     llm = OpenAIClient(settings)
     index = load_index(settings, llm)
-    storage = Storage(settings.db_path, salt=settings.log_salt, retention_days=settings.log_retention_days)
+    storage = Storage(settings.db_path, salt=settings.log_salt, retention_days=settings.log_retention_days,
+                      cache_ttl_days=settings.cache_ttl_days)
     assistant = Assistant(index, llm.chat, storage, top_k=settings.top_k, model_name=settings.model_name,
                           daily_llm_limit=settings.daily_llm_limit)
     if settings.daily_llm_limit <= 0:

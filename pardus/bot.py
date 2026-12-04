@@ -204,8 +204,10 @@ async def _answer_locked(update: Update, ctx: ContextTypes.DEFAULT_TYPE, questio
         await _reply(update, ans.text, DEVICE_KEYBOARD)
         return
 
-    if ans.device in (PARDUS_R, PARDUS_U, BOTH):
-        ctx.user_data["device"] = ans.device
+    # Запоминаем только уверенно названный в тексте или выбранный кнопкой аппарат: сравнение
+    # без названий и вопрос про детектор сессию не меняют, сомнительное название — переспрос (№7, №33).
+    if ans.remember_device:
+        ctx.user_data["device"] = ans.remember_device
 
     await _reply(update, format_plain(ans))
     app.storage.log(          # username не храним; ID попадает в базу только как HMAC (storage.py)

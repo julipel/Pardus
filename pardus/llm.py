@@ -102,7 +102,27 @@ class OpenAIClient:
             log.error("Ошибка OpenAI: %s: %s", describe_error(e), str(e)[:300])
             raise LLMError("Не удалось получить ответ от модели, попробуйте позже.", code=describe_error(e)) from e
         try:
-            return (r.choices[0].message.content or "").strip()
+            choice = r.choices[0]
+            text = (choice.message.content or "").strip()
+            finish = getattr(choice, "finish_reason", None)
         except (AttributeError, IndexError, TypeError) as e:
             log.error("Неожиданный формат ответа OpenAI: %s", type(e).__name__)
             raise LLMError("Не удалось получить ответ от модели, попробуйте позже.", code="bad_response") from e
+        # №8: оборванный («Масса — 2,»), отфильтрованный или пустой ответ — это ошибка, а не ответ.
+        # Он не показывается как ответ и не попадает в кеш.
+        if finish == "length":
+            limit = kwargs["max_completion_tokens"]
+            if max_tokens is None:                     # один повтор с удвоенным лимитом
+                log.warning("Ответ обрезан на %s токенах — повторяю с лимитом %s", limit, limit * 2)
+                return self.chat(messages, max_tokens=limit * 2)
+            log.error("Ответ модели обрезан (finish_reason=length, лимит %s)", limit)
+            raise LLMError("Не удалось получить полный ответ, попробуйте задать вопрос короче.",
+                           code="finish_reason=length")
+        if finish == "content_filter":
+            log.error("Ответ модели отфильтрован (finish_reason=content_filter)")
+            raise LLMError("Не удалось получить ответ на этот вопрос. Переформулируйте его, пожалуйста.",
+                           code="finish_reason=content_filter")
+        if not text:
+            log.error("Пустой ответ модели (finish_reason=%s)", finish)
+            raise LLMError("Не удалось получить ответ от модели, попробуйте позже.", code=f"empty finish_reason={finish}")
+        return text

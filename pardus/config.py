@@ -55,6 +55,7 @@ class Settings:
     session_per_day: int = 60
 
     # ── журнал запросов ──
+    cache_ttl_days: int = 7                # ответ из кеша не старше; 0 — кеш выключен
     log_salt: str = ""                     # секрет для HMAC идентификаторов пользователей (обязателен)
     log_retention_days: int = 90
 
@@ -83,6 +84,7 @@ class Settings:
             rate_per_day=int(e("RATE_PER_DAY", str(cls.rate_per_day))),
             session_per_minute=int(e("SESSION_PER_MINUTE", str(cls.session_per_minute))),
             session_per_day=int(e("SESSION_PER_DAY", str(cls.session_per_day))),
+            cache_ttl_days=int(e("CACHE_TTL_DAYS", str(cls.cache_ttl_days))),
             log_salt=e("LOG_SALT", "") or "",
             log_retention_days=int(e("LOG_RETENTION_DAYS", str(cls.log_retention_days))),
         )

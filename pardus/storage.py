@@ -80,12 +80,14 @@ def _utc_day() -> str:
 
 
 class Storage:
-    def __init__(self, path: Path, cache_max: int = 2000, salt: str = "", retention_days: int = 90):
+    def __init__(self, path: Path, cache_max: int = 2000, salt: str = "", retention_days: int = 90,
+                 cache_ttl_days: float = 7):
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
         self.cache_max = cache_max
         self.salt = salt
         self.retention_days = retention_days
+        self.cache_ttl = cache_ttl_days * 86400
         self._lock = threading.Lock()
         self._last_purge = 0.0
         # Файл общий для бота и API (два процесса): WAL + ожидание блокировки вместо «database is locked».
@@ -124,11 +126,20 @@ class Storage:
         return hashlib.sha256(raw.encode()).hexdigest()
 
     def cache_get(self, key: str) -> Optional[dict]:
+        """Запись старше CACHE_TTL_DAYS не отдаётся и удаляется (№8: ошибочный ответ не живёт вечно)."""
+        if self.cache_ttl <= 0:
+            return None
         with self._lock:
-            row = self._conn.execute("SELECT payload FROM cache WHERE key=?", (key,)).fetchone()
+            row = self._conn.execute("SELECT payload, created_at FROM cache WHERE key=?", (key,)).fetchone()
+            if row and time.time() - row[1] > self.cache_ttl:
+                self._conn.execute("DELETE FROM cache WHERE key=?", (key,))
+                self._conn.commit()
+                row = None
         return json.loads(row[0]) if row else None
 
     def cache_set(self, key: str, payload: dict) -> None:
+        if self.cache_ttl <= 0:
+            return
         with self._lock:
             self._conn.execute(
                 "INSERT OR REPLACE INTO cache(key, payload, created_at) VALUES (?,?,?)",

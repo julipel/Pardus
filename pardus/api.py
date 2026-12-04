@@ -65,6 +65,8 @@ class ChatResponse(BaseModel):
     from_cache: bool
     response_time_ms: int
     session_id: str
+    remember_device: Optional[str] = Field(
+        None, description="аппарат, который виджет должен запомнить для следующих вопросов (null — не менять)")
 
 
 DEVICE_OPTIONS = [
@@ -154,6 +156,7 @@ def create_api(settings: Settings, app_factory=create_app) -> FastAPI:
             from_cache=ans.from_cache,
             response_time_ms=ans.response_ms,
             session_id=session_id,
+            remember_device=ans.remember_device,
         )
 
     @api.get("/health")
