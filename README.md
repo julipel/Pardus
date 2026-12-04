@@ -92,8 +92,7 @@ deploy/          systemd и nginx
 
 Нужен Python 3.12+ (Ubuntu 24.04, Debian 13).
 
-Репозиторий: https://github.com/julipel/Pardus.git. Пока исправления по ревью не слиты в `main`,
-разворачивайте ветку `review-fixes` (после слияния уберите `-b review-fixes`).
+Репозиторий: https://github.com/julipel/Pardus.git, ветка `main`.
 
 Код и venv принадлежат `root`, сервисы работают от пользователя `pardus` и пишут только в
 `/opt/pardus/data`. Секреты лежат в `/etc/pardus/pardus.env` (`root:pardus 0640`), не в каталоге проекта.
@@ -101,7 +100,7 @@ deploy/          systemd и nginx
 ```bash
 sudo apt install python3.12-venv git sqlite3 nginx certbot
 sudo useradd -r -M -d /opt/pardus -s /usr/sbin/nologin pardus      # если ещё нет
-sudo git clone -b review-fixes https://github.com/julipel/Pardus.git /opt/pardus
+sudo git clone https://github.com/julipel/Pardus.git /opt/pardus
 cd /opt/pardus
 sudo python3 -m venv .venv
 sudo .venv/bin/pip install --require-hashes -r requirements.lock
@@ -135,7 +134,7 @@ journalctl -u pardus-bot -f
 ### Обновление и откат
 
 ```bash
-sudo /opt/pardus/deploy/update.sh review-fixes     # тег, ветка или коммит
+sudo /opt/pardus/deploy/update.sh main             # тег, ветка или коммит
 sudo /opt/pardus/deploy/update.sh --rollback       # вернуть предыдущий коммит
 ```
 

@@ -367,8 +367,9 @@ def test_readme_points_to_new_repository():
              *(ROOT / "scripts").glob("*.py"), ROOT / "env.example"]
     for f in files:
         assert "Pardus-R_rag_bot" not in f.read_text(encoding="utf-8"), f
-    assert "git clone -b review-fixes https://github.com/julipel/Pardus.git" in (ROOT / "README.md").read_text(
-        encoding="utf-8")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "git clone https://github.com/julipel/Pardus.git" in readme
+    assert "review-fixes" not in readme          # исправления слиты в main (PR #1)
 
 
 def test_journal_gets_error_reason_not_user_text(tmp_path, chunks):

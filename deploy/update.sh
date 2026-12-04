@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Обновление на сервере с бэкапом журнала и откатом.
 #
-#   sudo /opt/pardus/deploy/update.sh <git-ref>      # тег, ветка или коммит, например review-fixes
+#   sudo /opt/pardus/deploy/update.sh <git-ref>      # тег, ветка или коммит, например main
 #   sudo /opt/pardus/deploy/update.sh --rollback     # вернуть предыдущий коммит
 #
 # Что делает: бэкап data/pardus.db → git checkout → установка requirements.lock с хешами →
