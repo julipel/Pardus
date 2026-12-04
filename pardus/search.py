@@ -164,6 +164,20 @@ def _replace(src: Path, dst: Path, attempts: int = 50) -> None:
             time.sleep(0.02)
 
 
+def _read_index(path: Path, attempts: int = 50) -> Tuple[dict, np.ndarray]:
+    """Прочитать index.npz. В Windows файл на мгновение недоступен (PermissionError), пока писатель
+    подменяет его через os.replace, — тогда короткие повторы, как в _replace (Н5). На Linux такого нет."""
+    for i in range(attempts):
+        try:
+            with np.load(path, allow_pickle=False) as z:
+                return json.loads(str(z["meta"])), z["emb"]
+        except PermissionError:
+            if os.name != "nt" or i == attempts - 1:
+                raise
+            time.sleep(0.02)
+    raise AssertionError("unreachable")
+
+
 class SearchIndex:
     """
     BM25 всегда; эмбеддинги — если в index_dir лежит индекс, собранный для этих же фрагментов
@@ -226,9 +240,7 @@ class SearchIndex:
         if not path.exists():
             return cls(chunks, status=f"bm25-only: нет файла {path}")
         try:
-            with np.load(path, allow_pickle=False) as z:
-                meta = json.loads(str(z["meta"]))
-                emb = z["emb"]
+            meta, emb = _read_index(path)
         except Exception as e:  # noqa: BLE001 — битый/обрезанный файл
             return cls(chunks, status=f"bm25-only: не читается {path.name}: {type(e).__name__}")
         expected = chunks_fingerprint(chunks, model)

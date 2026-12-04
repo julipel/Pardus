@@ -294,7 +294,7 @@ CRITICAL/HIGH из отчётов — [RECHECK.md](RECHECK.md).
 | Н2 | MEDIUM | Обход №16: обработчик, ждущий блокировку пользователя, занимает слот `concurrent_updates`; флудер занимал все 8 слотов | **Исправлено** |
 | Н3 | LOW–MEDIUM | Ссылка `[1-2-3]` в ответе модели → `ValueError` в `_cited`: API 500, бот молчит (было и в исходном коде) | **Исправлено** |
 | Н4 | MEDIUM, блокер деплоя | `http2 on;` требует nginx ≥ 1.25.1, в Ubuntu 24.04 — 1.24: `nginx -t` падал | **Исправлено** |
-| Н5 | LOW | `test_concurrent_writer_never_gives_torn_index` иногда падает на Windows (`PermissionError` в `os.replace`, безопасная деградация до BM25); у меня прошёл | Не исправлено, на Linux не ожидается |
+| Н5 | LOW | `test_concurrent_writer_never_gives_torn_index` иногда падает на Windows: читатель получает `PermissionError`, пока писатель подменяет `index.npz` через `os.replace` (безопасная деградация до BM25) | **Исправлено** отдельно, после слияния |
 | Н6 | LOW | Остаточный риск №1: сменой IP суточный бюджет исчерпывается, сервис отказывает всем до конца суток; повтор при `length` не учитывается в бюджете | Не исправлено: защита — `DAILY_LLM_LIMIT` и лимит в кабинете OpenAI |
 
 | № | Что сделано | Файлы | Тест |
@@ -303,6 +303,7 @@ CRITICAL/HIGH из отчётов — [RECHECK.md](RECHECK.md).
 | Н2 | Пока у пользователя идёт вопрос, следующий сразу получает «Ещё отвечаю на предыдущий вопрос…» и не ждёт блокировку. Лимит проверяется до блокировки, отклонённые как «занято» его не тратят. Поведение изменилось: раньше второй вопрос того же пользователя вставал в очередь (тест `test_bot_users_parallel_same_user_serial` обновлён) | pardus/bot.py | `test_flood_from_one_user_does_not_block_others` (12 сообщений флудера, второй пользователь ждёт < 1 с, было 15 с), `test_busy_reply_does_not_spend_rate_limit` |
 | Н3 | Группа из трёх и более чисел через дефис — не диапазон, пропускается | pardus/assistant.py | `test_malformed_range_is_ignored`, `test_answer_with_malformed_range_does_not_crash` |
 | Н4 | `listen 443 ssl http2;` вместо `http2 on;` (на nginx 1.25+ это только предупреждение) | deploy/nginx-pardus.conf | `test_nginx_config_has_no_http2_directive` |
+| Н5 | Чтение индекса вынесено в `_read_index`: на Windows при `PermissionError` — до 50 повторов через 20 мс, как при записи в `_replace`. На Linux ошибка не повторяется. Тест гонки остался строгим: до исправления падал примерно в 2 прогонах из 3, после — 6 из 6 зелёные | pardus/search.py | `test_index_read_retries_permission_error_on_windows`, `test_index_read_does_not_retry_on_linux`, `test_concurrent_writer_never_gives_torn_index` |
 
 Проверено после исправлений: `pytest -q` 209 passed; все 19 новых тестов на коде до исправлений падают;
 eval без LLM 44/44, 38/38, 6/6 и 29/29, 25/25; `verify_kb` 51/0; `load_check` пройден.
