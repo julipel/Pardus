@@ -87,7 +87,9 @@ def test_key_facts_present_in_chunks():
 
 @pytest.mark.parametrize("q,expected", [
     ("Какое напряжение у Пардус-Р?", PARDUS_R),
-    ("пардус у вес", PARDUS_U),
+    ("пардус-у вес", PARDUS_U),
+    ("Пардус У вес", PARDUS_U),
+    ("пардус у вес", None),      # строчная «у» через пробел может быть предлогом («пардус у детей») — переспрос
     ("Pardus-R battery", PARDUS_R),
     ("Чем Пардус-Р отличается от Пардус-У", BOTH),
     ("какой аппарат выбрать для ФАПа", BOTH),

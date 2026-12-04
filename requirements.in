@@ -1,0 +1,14 @@
+# Прямые зависимости рантайма (сервер). Верхние границы — мажорные версии, на которых проект проверен.
+# Точные версии с хешами — в requirements.lock (его и ставить на сервере):
+#   pip install --require-hashes -r requirements.lock
+# Обновить lock (см. README, раздел «Зависимости»):
+#   uv pip compile requirements.in --universal --python-version 3.12 --generate-hashes -o requirements.lock
+openai>=3.60,<4
+numpy>=2.2,<3
+pyyaml>=6.0,<7
+python-dotenv>=1.0,<2
+python-telegram-bot>=22.0,<23
+fastapi>=0.160,<0.166
+starlette>=1.0,<2
+uvicorn[standard]>=0.50,<0.56
+pydantic>=2.5,<3

@@ -3,19 +3,22 @@
 объединённые через Reciprocal Rank Fusion, с фильтром по аппарату.
 
 База маленькая (сотни фрагментов), поэтому векторная БД не нужна:
-эмбеддинги лежат в data/index/embeddings.npy и целиком помещаются в память.
+эмбеддинги лежат в data/index/index.npz и целиком помещаются в память.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
+import os
 import re
+import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -23,6 +26,7 @@ from .chunking import Chunk
 from .devices import BOTH, COMMON, PARDUS_R, PARDUS_U, allowed_devices
 
 Embedder = Callable[[Sequence[str]], np.ndarray]
+log = logging.getLogger("pardus.search")
 
 
 # ── Токенизация для BM25 ──────────────────────────────────────────────────────
@@ -68,7 +72,9 @@ _SYNONYMS = {
     r"дезинф|продезинф|протир|чист|мыть": "очистка дезинфекция",
     r"заряд|батаре|аккум": "аккумуляторная батарея зарядка",
     r"напряжен|\bкв\b|киловольт": "анодное напряжение кВ",
-    r"\bток\b|\bма\b|миллиампер": "анодный ток мА",
+    r"\bток\b(?!\s+(потреблени|утечк))|\bма\b|миллиампер": "анодный ток мА",
+    r"потреблени|потребля": "электрические характеристики вход",
+    r"разрешени\w* (у |of )?(детектор|изображени|снимк)|пиксел": "разрешение изображения пикселей шаг пикселя",
     r"дет(ей|и|ск)|ребен|педиатр": "педиатрия дети фильтр",
     r"\bру\b|регистрац|удостоверен": "регистрационное удостоверение регистрационный номер",
     r"гаранти": "гарантийный срок гарантия",
@@ -84,7 +90,7 @@ _DEVICE_MENTION_RE = re.compile(r"(пардус\w*|pardus)[\s\-–—«»\"]*[р
 
 def prepare_query(question: str) -> str:
     """Убрать название аппарата (фильтр по нему уже есть) и добавить термины документации."""
-    q = _DEVICE_MENTION_RE.sub(" ", question)
+    q = _DEVICE_MENTION_RE.sub(" ", question.replace("ё", "е").replace("Ё", "Е"))   # «тяжёлый» → «тяжел»
     extra = [terms for rx, terms in _SYNONYMS.items() if re.search(rx, q, re.I)]
     return " ".join([q] + extra)
 
@@ -130,17 +136,49 @@ def chunks_fingerprint(chunks: List[Chunk], model: str) -> str:
     return h.hexdigest()[:16]
 
 
+def is_detector_section(c: Chunk) -> bool:
+    """Раздел текстового РЭ аппарата о детекторе (характеристики, батарея, маркировка, неисправности).
+    Детектор у обоих аппаратов один и тот же, поэтому такие разделы годятся и для вопросов «про детектор»:
+    в них цифры набраны текстом, а не распознаны со скана (№6)."""
+    return c.device in (PARDUS_R, PARDUS_U) and c.doc_type == "manual" and not c.ocr         and "детектор" in c.section.lower()
+
+
 @dataclass
 class Hit:
     chunk: Chunk
     score: float
 
 
+INDEX_FILE = "index.npz"
+
+
+def _replace(src: Path, dst: Path, attempts: int = 50) -> None:
+    """os.replace атомарен. В Windows он отказывает, пока dst открыт читателем, — тогда короткие повторы."""
+    for i in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if os.name != "nt" or i == attempts - 1:
+                raise
+            time.sleep(0.02)
+
+
 class SearchIndex:
+    """
+    BM25 всегда; эмбеддинги — если в index_dir лежит индекс, собранный для этих же фрагментов
+    и этой же модели. Индекс собирает только scripts.build_index (build + save);
+    сервисы его только загружают (load) и без него работают на BM25.
+    """
+
     def __init__(self, chunks: List[Chunk], embeddings: Optional[np.ndarray] = None,
-                 embedder: Optional[Embedder] = None, version: str = "bm25-only"):
+                 embedder: Optional[Embedder] = None, version: Optional[str] = None,
+                 status: str = "bm25-only", model: str = ""):
         self.chunks = chunks
-        self.version = version
+        # Версия участвует в ключе кеша ответов, поэтому и в режиме BM25 зависит от фрагментов.
+        self.version = version or "bm25-" + chunks_fingerprint(chunks, "")
+        self.status = status
+        self.model = model
         self.bm25 = BM25([tokenize(embedding_text(c)) for c in chunks])
         self.embedder = embedder
         self.emb = None
@@ -148,33 +186,60 @@ class SearchIndex:
             norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
             self.emb = embeddings / np.clip(norms, 1e-9, None)
 
-    # ---- сборка / загрузка ----
+    # ---- сборка / сохранение / загрузка ----
 
     @classmethod
-    def build(cls, chunks: List[Chunk], embedder: Embedder, model: str, index_dir: Path,
-              batch: int = 64) -> "SearchIndex":
+    def build(cls, chunks: List[Chunk], embedder: Embedder, model: str, batch: int = 64) -> "SearchIndex":
         texts = [embedding_text(c) for c in chunks]
         vecs = [embedder(texts[i: i + batch]) for i in range(0, len(texts), batch)]
         emb = np.vstack(vecs).astype(np.float32)
-        version = chunks_fingerprint(chunks, model)
+        if emb.shape[0] != len(chunks) or not np.isfinite(emb).all():
+            raise ValueError(f"эмбеддинги: {emb.shape[0]} строк на {len(chunks)} фрагментов или NaN/inf")
+        return cls(chunks, emb, embedder, chunks_fingerprint(chunks, model), "ok", model)
+
+    def save(self, index_dir: Path) -> Path:
+        """Атомарно: всё в одном файле, пишется во временный и подменяется через os.replace."""
+        if self.emb is None:
+            raise ValueError("нечего сохранять: индекс без эмбеддингов")
+        raw = self.emb.astype(np.float32)
+        meta = {"version": self.version, "ids": [c.id for c in self.chunks], "dim": int(raw.shape[1])}
         index_dir.mkdir(parents=True, exist_ok=True)
-        np.save(index_dir / "embeddings.npy", emb)
-        (index_dir / "meta.json").write_text(
-            json.dumps({"version": version, "model": model, "ids": [c.id for c in chunks]}, ensure_ascii=False),
-            encoding="utf-8",
-        )
-        return cls(chunks, emb, embedder, version)
+        target = index_dir / INDEX_FILE
+        tmp = index_dir / f".{INDEX_FILE}.{os.getpid()}.tmp"
+        try:
+            with open(tmp, "wb") as f:
+                np.savez(f, emb=raw, meta=np.array(json.dumps(meta, ensure_ascii=False)))
+                f.flush()
+                os.fsync(f.fileno())
+            _replace(tmp, target)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+        return target
 
     @classmethod
     def load(cls, chunks: List[Chunk], embedder: Optional[Embedder], model: str, index_dir: Path) -> "SearchIndex":
-        """Загрузить эмбеддинги, если они соответствуют текущим фрагментам; иначе — только BM25."""
-        meta_path = index_dir / "meta.json"
-        if embedder and meta_path.exists():
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-            if meta.get("version") == chunks_fingerprint(chunks, model):
-                emb = np.load(index_dir / "embeddings.npy")
-                return cls(chunks, emb, embedder, meta["version"])
-        return cls(chunks, None, None, "bm25-only")
+        """Загрузить эмбеддинги, если они в точности соответствуют фрагментам и модели; иначе — только BM25."""
+        path = index_dir / INDEX_FILE
+        if embedder is None:
+            return cls(chunks, status="bm25-only: нет клиента эмбеддингов")
+        if not path.exists():
+            return cls(chunks, status=f"bm25-only: нет файла {path}")
+        try:
+            with np.load(path, allow_pickle=False) as z:
+                meta = json.loads(str(z["meta"]))
+                emb = z["emb"]
+        except Exception as e:  # noqa: BLE001 — битый/обрезанный файл
+            return cls(chunks, status=f"bm25-only: не читается {path.name}: {type(e).__name__}")
+        expected = chunks_fingerprint(chunks, model)
+        if meta.get("version") != expected:
+            return cls(chunks, status="bm25-only: индекс устарел (фрагменты или модель изменились)")
+        consistent = (meta.get("ids") == [c.id for c in chunks] and emb.ndim == 2
+                      and emb.shape[0] == len(chunks) and emb.shape[1] == meta.get("dim")
+                      and bool(np.isfinite(emb).all()))
+        if not consistent:
+            return cls(chunks, status="bm25-only: индекс не согласован с фрагментами")
+        return cls(chunks, emb, embedder, expected, "ok", model)
 
     @property
     def is_stale(self) -> bool:
@@ -182,7 +247,24 @@ class SearchIndex:
 
     # ---- поиск ----
 
-    def _ranked(self, query: str, mask: np.ndarray) -> List[int]:
+    def embed_query(self, query: str) -> Tuple[Optional[np.ndarray], Optional[str]]:
+        """Вектор вопроса (один раз на запрос). (None, причина) — если векторный поиск недоступен."""
+        if self.emb is None or self.embedder is None:
+            return None, None
+        if not re.search(r"\w", query):
+            return None, None
+        try:
+            q = np.asarray(self.embedder([query])[0], dtype=np.float32)
+        except Exception as e:  # noqa: BLE001 — сеть, квота, таймаут
+            reason = getattr(e, "code", None) or type(e).__name__
+            log.warning("Эмбеддинг вопроса не получен (%s) — поиск только BM25", reason)
+            return None, f"эмбеддинг вопроса: {reason}"
+        if q.shape != (self.emb.shape[1],) or not np.isfinite(q).all():
+            log.warning("Эмбеддинг вопроса неверной формы %s — поиск только BM25", q.shape)
+            return None, f"эмбеддинг вопроса: форма {q.shape}"
+        return q / max(float(np.linalg.norm(q)), 1e-9), None
+
+    def _ranked(self, query: str, mask: np.ndarray, qvec: Optional[np.ndarray]) -> List[int]:
         rrf: Dict[int, float] = defaultdict(float)
         k = 60
         bm = self.bm25.scores(tokenize(prepare_query(query)))
@@ -190,16 +272,15 @@ class SearchIndex:
         for rank, i in enumerate(np.argsort(-bm)[:40]):
             if bm[i] > 0:
                 rrf[int(i)] += 1 / (k + rank)
-        if self.emb is not None and self.embedder is not None:
-            q = self.embedder([query])[0]
-            q = q / max(np.linalg.norm(q), 1e-9)
-            sim = self.emb @ q
-            sim[~mask] = -1
-            for rank, i in enumerate(np.argsort(-sim)[:40]):
+        if qvec is not None and self.emb is not None:
+            sim = self.emb @ qvec
+            allowed = np.flatnonzero(mask)
+            for rank, i in enumerate(allowed[np.argsort(-sim[allowed])][:40]):
                 rrf[int(i)] += 1 / (k + rank)
         return sorted(rrf, key=lambda i: -rrf[i])
 
-    def search(self, query: str, device: str, top_k: int = 6, include_common: bool = True) -> List[Hit]:
+    def search(self, query: str, device: str, top_k: int = 6, include_common: bool = True,
+               qvec: Optional[np.ndarray] = None) -> List[Hit]:
         """
         device = pardus-r / pardus-u / common: фрагменты этого аппарата + общие.
         device = both: отдельно лучшие по каждому аппарату (чтобы один не вытеснил другой);
@@ -210,7 +291,7 @@ class SearchIndex:
             hits: List[Hit] = []
             seen = set()
             for d in (PARDUS_R, PARDUS_U):
-                for h in self.search(query, d, top_k, include_common=include_common):
+                for h in self.search(query, d, top_k, include_common=include_common, qvec=qvec):
                     if h.chunk.id not in seen:
                         seen.add(h.chunk.id)
                         hits.append(h)
@@ -219,6 +300,6 @@ class SearchIndex:
         allowed = allowed_devices(device)
         if not include_common and device != COMMON:
             allowed = allowed - {COMMON}
-        mask = np.array([c.device in allowed for c in self.chunks])
-        order = self._ranked(query, mask)[:top_k]
+        mask = np.array([c.device in allowed or (device == COMMON and is_detector_section(c)) for c in self.chunks])
+        order = self._ranked(query, mask, qvec)[:top_k]
         return [Hit(self.chunks[i], 0.0) for i in order]

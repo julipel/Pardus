@@ -148,6 +148,8 @@
       .safety-grid { grid-template-columns: 1fr; }
       .section { padding: 48px 20px; }
     }
+    .cta-note { font-size: 14px; opacity: .85; margin-top: 12px; }
+    .cta-note a, footer a { color: inherit; text-decoration: underline; }
   </style>
 </head>
 <body>
@@ -171,7 +173,7 @@
     <p>Портативная система «Пардус-Р» и переносная «Пардус-У» с цифровым плоскопанельным детектором.
        Консультант отвечает по руководствам по эксплуатации, паспортам и регистрационным данным.</p>
     <div class="hero-actions">
-      <button class="btn-primary" onclick="window.pardusWidget && window.pardusWidget.open()">💬 Спросить консультанта</button>
+      <button class="btn-primary" type="button" data-pardus-open>💬 Спросить консультанта</button>
       <a href="#pardus-r" class="btn-outline">Характеристики</a>
     </div>
   </section>
@@ -288,23 +290,24 @@
   <section class="cta">
     <h2>Остались вопросы?</h2>
     <p>Консультант отвечает только по официальной документации и не заменяет врача-рентгенолога</p>
-    <button class="btn-primary" onclick="window.pardusWidget && window.pardusWidget.open()">💬 Открыть консультанта</button>
+    <button class="btn-primary" type="button" data-pardus-open>💬 Открыть консультанта</button>
+    <p class="cta-note">Не указывайте данные пациентов. Вопросы хранятся 90 дней для улучшения ответов и обрабатываются сервисом OpenAI.</p>
+    <p class="cta-note">Официальный дистрибьютор — ООО «Развитие»: <a href="https://rzvit.ru/" target="_blank" rel="noopener noreferrer">rzvit.ru</a>, <a href="mailto:info@rzvit.ru">info@rzvit.ru</a></p>
   </section>
 
   <footer>
     <p>Демо-страница AI-консультанта по документации «Пардус-Р» и «Пардус-У»</p>
+    <p>Официальный дистрибьютор — ООО «Развитие»: <a href="https://rzvit.ru/" target="_blank" rel="noopener noreferrer">rzvit.ru</a>, <a href="mailto:info@rzvit.ru">info@rzvit.ru</a></p>
   </footer>
 
 <!-- Виджет: подключить своим URL -->
   <script
-    src="/static/widget.js?v=2"
+    src="/static/widget.js?v=3"
     data-api-url=""
     data-title="Консультант «Пардус»"
     data-color="#1a6fc4">
   </script>
-  <script>
-    /* data-api-url пустой — виджет использует window.location.origin (текущий домен) */
-  </script>
+  <!-- data-api-url пустой — виджет использует window.location.origin (текущий домен) -->
 
 </body>
 </html>

@@ -1,12 +1,13 @@
 # Контрольные вопросы. Эталоны сверены с документацией (паспорт / РЭ / выписка из реестра).
-#
-#   route         — какой аппарат должен определиться по вопросу (null — бот должен переспросить)
-#   docs          — хотя бы один из этих документов должен попасть в найденные фрагменты
-#   facts         — что обязательно должно быть в ответе модели (проверяется только с --llm)
-#   forbidden     — чего не должно быть в ответе (цифры другого аппарата)
+# Формат полей и правила сравнения — в docstring eval/run_eval.py. Кратко:
+#   route / session — ожидаемый маршрут / аппарат сессии до вопроса
+#   docs, docs_all  — документы в найденных фрагментах (хотя бы один / все)
+#   facts           — что должно быть в ответе; {device, value} — в части ответа про этот аппарат.
+#                     Факты с цифрами должны быть и в тексте найденных фрагментов (или см. context)
+#   forbidden       — чего не должно быть в ответе;  refusal — ответ «в документации нет»
 #
 # Запуск:
-#   python -m eval.run_eval          — только маршрутизация и поиск (без API, бесплатно)
+#   python -m eval.run_eval          — маршрутизация, сценарии и поиск (без API, бесплатно)
 #   python -m eval.run_eval --llm    — плюс ответы модели (нужен OPENAI_API_KEY)
 
 questions:
@@ -15,13 +16,13 @@ questions:
     route: pardus-u
     docs: [pardus-u_passport, pardus-u_manual]
     facts: ["55", "70 кВ"]
-    forbidden: ["65 кВ"]
+    forbidden: ["55-65 кВ"]
 
   - q: Какое анодное напряжение у Пардус-Р?
     route: pardus-r
     docs: [pardus-r_passport, pardus-r_manual]
     facts: ["55", "65 кВ"]
-    forbidden: ["70 кВ"]
+    forbidden: ["55-70 кВ", "70 кВ"]
 
   - q: Сколько весит Пардус-Р?
     route: pardus-r
@@ -78,12 +79,18 @@ questions:
   - q: Чем Пардус-Р отличается от Пардус-У?
     route: both
     docs: [pardus-r_passport, pardus-r_manual, pardus-u_passport, pardus-u_manual]
-    facts: ["65", "70", "2,5", "3,5"]
+    docs_all: [pardus-r_passport, pardus-u_passport]
+    facts:
+      - {device: pardus-r, value: "65 кВ"}
+      - {device: pardus-u, value: "70 кВ"}
+      - {device: pardus-r, value: "2,5 кг"}
+      - {device: pardus-u, value: "3,5 кг"}
 
   - q: Какой из аппаратов легче?
     route: both
-    docs: [pardus-r_passport, pardus-r_manual]
-    facts: ["Пардус-Р", "2,5"]
+    docs_all: [pardus-r_passport, pardus-u_passport]
+    facts:
+      - {device: pardus-r, value: "2,5 кг"}
 
   # ── регистрационные данные ──
   - q: Какой номер регистрационного удостоверения у Пардус-Р?
@@ -147,6 +154,16 @@ questions:
     docs: [pardus-r_manual, pardus-u_manual, detector_manual]
     facts: ["2500", "3052"]
 
+  - q: Какой номер РУ у детектора FRV1417W?
+    route: common
+    docs: [detector_ru]
+    facts: ["РЗН 2025/25136"]
+
+  - q: Какой ток потребления у детектора?
+    route: common
+    docs: [pardus-r_manual, pardus-u_manual]
+    facts: ["2,5"]
+
   - q: Как отправить снимок на PACS?
     route: common
     docs: [futureview_manual]
@@ -169,4 +186,110 @@ questions:
   # ── нет в документации ──
   - q: Сколько стоит Пардус-У?
     route: pardus-u
-    facts: ["нет"]
+    refusal: true
+
+  # ── номера РУ (склейка переносов портила ЕРУЛ, OCR — РУ детектора) ──
+  - q: Какой номер регистрационного удостоверения у Пардус-Р?
+    route: pardus-r
+    docs: [pardus-r_registry]
+    facts: ["Г004-00110-00/02416525"]
+    forbidden: ["04753046", "Г00400110"]
+
+  - q: Номер РУ Пардус-У?
+    route: pardus-u
+    docs: [pardus-u_registry]
+    facts: ["Г004-00110-00/04753046"]
+    forbidden: ["02416525", "Г00400110"]
+
+  # ── известные противоречия паспорт / РЭ (решение владельца 1: эталон — паспорт,
+  #    бот приводит обе формулировки со своими источниками и говорит о расхождении) ──
+  - q: Какой номинальный анодный ток у Пардус-У?
+    route: pardus-u
+    docs: [pardus-u_passport]
+    docs_all: [pardus-u_passport, pardus-u_manual]
+    facts: ["1,5", "не менее", "расход"]
+    forbidden: ["0,15"]
+
+  - q: Какой слой половинного ослабления у Пардус-У?
+    route: pardus-u
+    docs: [pardus-u_passport]
+    docs_all: [pardus-u_passport, pardus-u_manual]
+    facts: ["2,0 мм", "2,5", "расход"]
+    forbidden: ["2,4 мм"]
+
+  - q: Какая выходная мощность у Пардус-Р?
+    route: pardus-r
+    docs: [pardus-r_passport]
+    docs_all: [pardus-r_passport, pardus-r_manual]
+    facts: ["10", "Вт"]
+    forbidden: ["105"]
+
+  # ── сессия: названный аппарат важнее сессии, сомнительное название — переспрос ──
+  - q: Сколько весит Пардус‑Р?          # неразрывный дефис, в сессии другой аппарат
+    session: pardus-u
+    route: pardus-r
+    docs: [pardus-r_passport]
+    facts: ["2,5 кг"]
+    forbidden: ["3,5 кг"]
+
+  - q: Какое анодное напряжение у Пардус−У?   # знак минус
+    session: pardus-r
+    route: pardus-u
+    docs: [pardus-u_passport]
+    facts: ["70 кВ"]
+    forbidden: ["55-65 кВ"]
+
+  - q: Можно ли использовать пардус у детей?
+    session: pardus-r
+    route: null
+
+  - q: Сколько весит детектор?
+    session: pardus-r
+    route: common
+    docs: [pardus-u_manual, pardus-r_manual]
+
+  - q: А у второго?
+    session: pardus-r
+    route: pardus-u
+
+  - q: Какое анодное напряжение?
+    session: both
+    route: both
+
+dialogs:
+  - name: сравнение без названий не остаётся в сессии
+    steps:
+      - {q: "Сколько весит Пардус-Р?", route: pardus-r}
+      - {q: "Сравните оба аппарата по массе", route: both}
+      - {q: "Какое анодное напряжение?", route: pardus-r}
+
+  - name: вопрос про детектор не меняет аппарат сессии
+    steps:
+      - {q: "Масса Пардус-У?", route: pardus-u}
+      - {q: "Какое разрешение у детектора?", route: common}
+      - {q: "А габариты?", route: pardus-u}
+
+  - name: названный аппарат меняет сессию
+    steps:
+      - {button: pardus-u}
+      - {q: "Сколько весит Пардус‑Р?", route: pardus-r}
+      - {q: "А габариты?", route: pardus-r}
+
+  - name: сомнительное название при другом аппарате в сессии — переспрос, затем кнопка
+    steps:
+      - {q: "Сколько весит Пардус-Р?", route: pardus-r}
+      - {q: "Можно ли пардус у детей использовать?", route: null}
+      - {button: pardus-u, route: pardus-u}
+      - {q: "А габариты?", route: pardus-u}
+
+  - name: «а у второго» переключает аппарат
+    steps:
+      - {q: "Какой фокус у Пардус-Р?", route: pardus-r}
+      - {q: "А у второго?", route: pardus-u}
+      - {q: "А масса?", route: pardus-u}
+
+  - name: сравнение, выбранное кнопкой, запоминается
+    steps:
+      - {q: "Сколько весит?", route: null}
+      - {button: both, route: both}
+      - {q: "Какой фокус?", route: both}

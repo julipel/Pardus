@@ -32,6 +32,11 @@
   var isLoading    = false;
   var welcomeShown = false;
   var device       = sessionStorage.getItem('prw_device') || null;  // pardus-r | pardus-u | both
+  // Тексты совпадают с pardus/contacts.py (проверяется тестом). Срок хранения — LOG_RETENTION_DAYS.
+  var PRIVACY_NOTICE = 'Не указывайте данные пациентов. Вопросы хранятся 90 дней для улучшения ответов ' +
+                       'и обрабатываются сервисом OpenAI.';
+  var DISTRIBUTOR_LINE = 'Официальный дистрибьютор — ООО «Развитие»: https://rzvit.ru/, info@rzvit.ru';
+  var NET_ERROR = 'Не удалось получить ответ. Проверьте соединение и попробуйте снова.';
   var DEVICE_OPTIONS = [
     { id: 'pardus-r', label: 'Пардус-Р' },
     { id: 'pardus-u', label: 'Пардус-У' },
@@ -307,6 +312,7 @@
       '«Пардус-Р» — портативный острофокусный аппарат, «Пардус-У» — переносной. ' +
       'Отвечаю по официальной документации: характеристики, эксплуатация, комплектность, ' +
       'безопасность, регистрационные данные, детектор и ПО FutureView.\n\n' +
+      '⚠️ ' + PRIVACY_NOTICE + '\n' + DISTRIBUTOR_LINE + '\n\n' +
       'Выберите аппарат или просто назовите его в вопросе.'
     );
     addChoices(null);
@@ -414,7 +420,18 @@
       body: body,
     })
       .then(function (res) {
-        if (!res.ok) throw new Error('HTTP ' + res.status);
+        if (!res.ok) {
+          // 429 (лимит), 400 (недопустимый ввод) — показать текст сервера, остальное — общий текст
+          return res.json().catch(function () { return {}; }).then(function (d) {
+            var err = new Error('HTTP ' + res.status);
+            if ((res.status === 429 || res.status === 400) && d && typeof d.detail === 'string') {
+              err.userMessage = d.detail;
+            } else if (res.status >= 500) {
+              err.userMessage = 'Сервис временно недоступен, попробуйте позже.';
+            }
+            throw err;
+          });
+        }
         return res.json();
       })
       .then(function (data) {
@@ -426,12 +443,13 @@
           addChoices(message);
           return;
         }
-        if (data.device && data.device !== 'common') setDevice(data.device);
+        // сервер говорит, что запомнить: сравнение без названий и вопрос про детектор сессию не меняют
+        if (data.remember_device) setDevice(data.remember_device);
         addMessage('bot', data.answer, data.sources || [], data.device_label);
       })
-      .catch(function () {
+      .catch(function (err) {
         hideTyping();
-        addMessage('bot', '❌ Не удалось получить ответ. Проверьте соединение и попробуйте снова.');
+        addMessage('bot', '❌ ' + ((err && err.userMessage) || NET_ERROR));
       })
       .finally(function () {
         setLoading(false);
@@ -444,7 +462,7 @@
     var tag = deviceLabel
       ? '<div class="prw-device-tag">' + escHtml(deviceLabel.charAt(0).toUpperCase() + deviceLabel.slice(1)) + '</div>'
       : '';
-    var bubble = '<div class="prw-bubble">' + tag + escHtml(text).replace(/\n/g, '<br>') + '</div>';
+    var bubble = '<div class="prw-bubble">' + tag + linkifyDistributor(escHtml(text)).replace(/\n/g, '<br>') + '</div>';
     if (!sources || !sources.length) return bubble;
 
     var sourcesHtml = '<div class="prw-sources">' +
@@ -454,6 +472,17 @@
       }).join('') +
       '</div>';
     return bubble + sourcesHtml;
+  }
+
+  // Кликабельны только сайт и почта официального дистрибьютора: произвольные ссылки из ответа модели
+  // (их можно подсунуть через prompt injection) остаются текстом. Вход — уже экранированный HTML.
+  function linkifyDistributor(html) {
+    var MAIL = '\u0001MAIL\u0001';
+    return html
+      .replace(/\binfo@rzvit\.ru\b/gi, MAIL)
+      .replace(/(?:https?:\/\/)?(?:www\.)?rzvit\.ru\/?/gi,
+               '<a href="https://rzvit.ru/" target="_blank" rel="noopener noreferrer">rzvit.ru</a>')
+      .split(MAIL).join('<a href="mailto:info@rzvit.ru">info@rzvit.ru</a>');
   }
 
   function escHtml(str) {
@@ -473,5 +502,10 @@
       if (!isOpen) { badge.style.display = 'flex'; }
     },
   };
+
+  // Кнопки «открыть консультанта» на странице: <button data-pardus-open> (без inline onclick — CSP)
+  Array.prototype.forEach.call(document.querySelectorAll('[data-pardus-open]'), function (el) {
+    el.addEventListener('click', function (e) { e.preventDefault(); openChat(); });
+  });
 
 })();
