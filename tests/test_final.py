@@ -113,3 +113,40 @@ def test_nginx_config_has_no_http2_directive():
     code = "\n".join(line.split("#", 1)[0] for line in conf.splitlines())
     assert "http2 on" not in code
     assert "listen 443 ssl http2;" in code and "listen [::]:443 ssl http2;" in code
+
+
+# ── Н5: читатель индекса на Windows получал PermissionError, пока писатель делал os.replace ──
+
+def _flaky_np_load(monkeypatch, fails):
+    from pardus import search
+    real, calls = search.np.load, {"n": 0}
+
+    def flaky(*a, **kw):
+        calls["n"] += 1
+        if calls["n"] <= fails:
+            raise PermissionError(13, "Отказано в доступе")
+        return real(*a, **kw)
+    monkeypatch.setattr(search.np, "load", flaky)
+    monkeypatch.setattr(search.time, "sleep", lambda s: None)
+    return search, calls
+
+
+def test_index_read_retries_permission_error_on_windows(tmp_path, monkeypatch):
+    import numpy as np
+    from types import SimpleNamespace
+    np.savez(tmp_path / "index.npz", meta=np.array('{"v": 1}'), emb=np.zeros((2, 3)))
+    search, calls = _flaky_np_load(monkeypatch, fails=3)
+    monkeypatch.setattr(search, "os", SimpleNamespace(name="nt"))
+    meta, emb = search._read_index(tmp_path / "index.npz")
+    assert meta == {"v": 1} and emb.shape == (2, 3) and calls["n"] == 4
+
+
+def test_index_read_does_not_retry_on_linux(tmp_path, monkeypatch):
+    import numpy as np
+    from types import SimpleNamespace
+    np.savez(tmp_path / "index.npz", meta=np.array("{}"), emb=np.zeros((1, 1)))
+    search, calls = _flaky_np_load(monkeypatch, fails=1)
+    monkeypatch.setattr(search, "os", SimpleNamespace(name="posix"))
+    with pytest.raises(PermissionError):
+        search._read_index(tmp_path / "index.npz")
+    assert calls["n"] == 1
