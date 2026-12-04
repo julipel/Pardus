@@ -46,6 +46,7 @@ TG_LIMIT = 4000
 EXIT_CONFIG = 78          # в юните RestartPreventExitStatus=78: неверный токен/конфиг не перезапускаем в цикле
 CONCURRENT_UPDATES = 8    # было 1: один медленный ответ задерживал всех пользователей
 RATE_LIMITED = "Слишком много вопросов подряд. Подождите немного и попробуйте снова."
+BUSY = "Ещё отвечаю на предыдущий вопрос. Дождитесь ответа и задайте следующий."
 
 DEVICE_KEYBOARD = InlineKeyboardMarkup([
     [
@@ -180,7 +181,19 @@ def _user_lock(ctx: ContextTypes.DEFAULT_TYPE, user_id: int) -> asyncio.Lock:
 
 async def _answer(update: Update, ctx: ContextTypes.DEFAULT_TYPE, question: str, forced: str | None = None) -> None:
     user = update.effective_user
-    async with _user_lock(ctx, user.id):
+    lock = _user_lock(ctx, user.id)
+    # Ожидающий блокировку обработчик занимает слот concurrent_updates: пачка сообщений одного
+    # пользователя заняла бы все слоты (Н2). Поэтому второй вопрос, пока идёт первый, сразу отклоняем,
+    # а лимит проверяем до блокировки. Между проверкой и захватом нет await — гонки нет.
+    if lock.locked():
+        await _reply(update, BUSY)
+        return
+    limiter: RateLimiter = ctx.application.bot_data["limiter"]
+    ok, _ = limiter.allow(f"tg:{user.id}")
+    if not ok:
+        await _reply(update, RATE_LIMITED)
+        return
+    async with lock:
         await _answer_locked(update, ctx, question, forced)
 
 
@@ -188,11 +201,6 @@ async def _answer_locked(update: Update, ctx: ContextTypes.DEFAULT_TYPE, questio
                          forced: str | None = None) -> None:
     app = _app(ctx)
     user = update.effective_user
-    limiter: RateLimiter = ctx.application.bot_data["limiter"]
-    ok, _ = limiter.allow(f"tg:{user.id}")
-    if not ok:
-        await _reply(update, RATE_LIMITED)
-        return
     await update.effective_chat.send_action(ChatAction.TYPING)
 
     ans: Answer = await asyncio.to_thread(

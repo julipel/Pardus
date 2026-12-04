@@ -154,7 +154,10 @@ def _cited(text: str, limit: Optional[int] = None) -> List[int]:
     for group in re.findall(r"\[(\d+(?:\s*[,–-]\s*\d+)*)\]", text):
         for part in re.split(r"\s*,\s*", group):
             if re.search(r"[–-]", part):
-                a, b = [int(x) for x in re.split(r"\s*[–-]\s*", part)]
+                ends = [int(x) for x in re.split(r"\s*[–-]\s*", part)]
+                if len(ends) != 2:                     # «[1-2-3]» — не диапазон, пропускаем (Н3)
+                    continue
+                a, b = ends
                 if b - a > MAX_CITED_RANGE:
                     continue
                 hi = b if limit is None else min(b, limit)

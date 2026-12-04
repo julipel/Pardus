@@ -413,11 +413,12 @@ def test_bot_users_parallel_same_user_serial(tmp_path, chunks):
     sink.clear()
 
     async def same_user():
-        t0 = time.time()
         await asyncio.gather(*[bot._answer(_update(7, sink), _ctx(application, {}), q)
                                for q in ("Габариты Пардус-Р", "Гарантия Пардус-Р")])
-        return time.time() - t0
-    assert asyncio.run(same_user()) >= 1.0                # один пользователь — по очереди
+    calls = len(chat.calls)
+    asyncio.run(same_user())
+    # один пользователь — не параллельно: второй вопрос, пока идёт первый, отклоняется (финал, Н2)
+    assert len(chat.calls) == calls + 1 and sink.count(bot.BUSY) == 1
 
 
 def test_bot_rate_limit_per_user(tmp_path, chunks):

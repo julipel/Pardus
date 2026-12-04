@@ -53,10 +53,10 @@ def normalize_text(text: str) -> str:
 
 
 # «Пардус» с латинскими двойниками и опечаткой без «у» («Пардс»), плюс падежные окончания.
-_NAME = r"(?<![a-zа-я])[пp][аa][рpr][дd][уuy]?[сcs](?P<end>ом|ов|ам|ах|ы|а|у|е)?"
+_NAME = r"(?<![a-zа-я])[пp][аоao][рpr][дd][уuy]?[сcs]{1,2}(?P<end>ом|ов|ам|ах|ы|а|у|е)?"
 _R_LETTERS, _U_LETTERS = "рpr", "уuy"
 _NAME_LETTER_RE = re.compile(
-    _NAME + r"(?P<sep>[\s\-/.'’‘`\"«»„“”]*)(?P<letter>[рpruуy])(?![a-zа-я0-9])", re.I)
+    _NAME + r"(?P<sep>[\s\-/.:_(\['’‘`\"«»„“”]*)(?P<letter>[рpruуy])(?![a-zа-я0-9])", re.I)
 # После буквы аппарата — вторая буква через «/», «,», «и», «или», «+», «&»: «Пардус-Р/У», «Пардус Р и У».
 _PAIR_TAIL_RE = re.compile(r"\s*(?:/|,|\+|&|\bи\b|\bили\b|\band\b)\s*-?\s*(?P<l>[рpruуy])(?![a-zа-я0-9])", re.I)
 # Пара букв без слова «пардус»: «между Р и У», «Р/У».
@@ -118,8 +118,12 @@ def _confident(m: re.Match, text: str) -> bool:
     """Буква после «Пардус» — название аппарата, а не предлог или окончание."""
     letter, sep = m.group("letter"), m.group("sep")
     punct = {c for c in sep if not c.isspace()}
-    if punct:                                          # дефис, «/», «.», кавычка — однозначно,
-        return not (punct == {"."} and sep != sep.rstrip())   # кроме конца предложения: «пардус. У меня…»
+    if punct:                                          # дефис, «/», «.», «_», кавычка — однозначно, кроме:
+        if punct <= {".", ":"} and sep != sep.rstrip():   # конца фразы: «пардус. У меня…», «Пардус: у нас…»
+            return False
+        if "(" in punct or "[" in punct:               # скобка — только закрытая сразу: «Пардус (У)»
+            return re.match(r"\s*[)\]]", text[m.end():]) is not None
+        return True
     if not sep:                                        # слитно: «PardusR», «ПардусУ»; «Пардусу» — падеж
         return letter.isascii() or (letter.isupper() and not m.group(0)[:-1].isupper())
     if letter.lower() in _R_LETTERS or letter.isupper():  # «пардус р», «Пардус У»
@@ -128,9 +132,39 @@ def _confident(m: re.Match, text: str) -> bool:
     return re.match(r"\s*([?!.,;:)]|$)", text[m.end():]) is not None
 
 
+_LOOKALIKE = str.maketrans("apocyexkmtbhr", "арссуехкмтвнр")
+_FUZZY_WORD_RE = re.compile(
+    r"(?<![a-zа-я])(?P<w>[a-zа-я]{4,9})[\s\-/.:_(\['’‘`\"«»„“”]{0,3}(?P<letter>[рpruуy])(?![a-zа-я0-9])", re.I)
+
+
+def _osa(a: str, b: str) -> int:
+    """Расстояние Дамерау–Левенштейна (OSA): вставка, удаление, замена, перестановка соседних."""
+    d = [[i + j if i * j == 0 else 0 for j in range(len(b) + 1)] for i in range(len(a) + 1)]
+    for i in range(1, len(a) + 1):
+        for j in range(1, len(b) + 1):
+            d[i][j] = min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] != b[j - 1]))
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                d[i][j] = min(d[i][j], d[i - 2][j - 2] + 1)
+    return d[-1][-1]
+
+
+def _fuzzy_suspects(text: str) -> List[str]:
+    """Слово, похожее на «пардус» (одна опечатка: «Падрус», «Парндус»), и за ним буква Р/У.
+    Уверенно аппаратом это не считается, но и молча отвечать про аппарат сессии нельзя (Н1)."""
+    out = []
+    for m in _FUZZY_WORD_RE.finditer(text):
+        w = m.group("w").lower().translate(_LOOKALIKE)
+        stems = {w} | {w[:-len(e)] for e in ("ом", "ов", "ам", "ах", "ы", "а", "у", "е") if w.endswith(e)}
+        if any(_osa(s, "пардус") <= 1 for s in stems):
+            out.append(_letter_device(m.group("letter")))
+    return out
+
+
 def _named(text: str) -> Tuple[set, List[str]]:
     """(уверенно названные аппараты, сомнительные кандидаты)."""
     devices, suspects = set(), []
+    if not _NAME_LETTER_RE.search(text):
+        suspects.extend(_fuzzy_suspects(text))
     for m in _NAME_LETTER_RE.finditer(text):
         dev = _letter_device(m.group("letter"))
         if _confident(m, text):
