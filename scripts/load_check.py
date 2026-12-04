@@ -61,7 +61,10 @@ def main() -> int:
                    LOG_SALT="load-check-salt-0123456789", DB_PATH=str(Path(tmp) / "t.db"),
                    INDEX_DIR=str(Path(tmp) / "index"), API_PORT=str(PORT),
                    RATE_PER_MINUTE="6", RATE_PER_DAY="120", SESSION_PER_MINUTE="4", SESSION_PER_DAY="60",
-                   DAILY_LLM_LIMIT="12", PYTHONIOENCODING="utf-8")
+                   DAILY_LLM_LIMIT="12", PYTHONIOENCODING="utf-8",
+                   # потолок в минуту для виджета (Н6) здесь мешал бы проверять остальное по отдельности;
+                   # он проверяется в tests/test_final.py
+                   WEB_LLM_PER_MINUTE="0")
         server = subprocess.Popen([sys.executable, "-m", "pardus.serve"], cwd=ROOT, env=env,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:

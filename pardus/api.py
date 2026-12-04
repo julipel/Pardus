@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field
 from .config import ROOT, Settings, get_settings
 from .devices import BOTH, COMMON, PARDUS_R, PARDUS_U
 from .factory import App, create_app
-from .limits import RateLimiter
+from .limits import RateLimiter, client_key
 
 log = logging.getLogger("pardus.api")
 STATIC = ROOT / "static"
@@ -127,7 +127,7 @@ def create_api(settings: Settings, app_factory=create_app) -> FastAPI:
         session_id = req.session_id if req.session_id and _SESSION_RE.match(req.session_id) else str(uuid.uuid4())
 
         ip = request.client.host if request.client else "unknown"
-        ok, retry = by_client.allow(f"ip:{ip}")
+        ok, retry = by_client.allow(f"ip:{client_key(ip)}")       # IPv6 — по сети /64 (Н6)
         if not ok:
             log.warning("Лимит запросов по IP")
             return _limited(retry)
@@ -138,7 +138,7 @@ def create_api(settings: Settings, app_factory=create_app) -> FastAPI:
 
         a: App = state["app"]
         forced = req.device if req.force_device else None
-        ans = await asyncio.to_thread(a.assistant.answer, message, req.device, forced)
+        ans = await asyncio.to_thread(a.assistant.answer, message, req.device, forced, "web")
 
         if not ans.needs_device:
             a.storage.log(

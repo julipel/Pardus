@@ -134,13 +134,17 @@ async def stats_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     s = app.storage.stats()
     dev = ", ".join(f"{DEVICE_NAMES.get(k, k)}: {v}" for k, v in s["by_device"].items()) or "—"
     ch = ", ".join(f"{k}: {v}" for k, v in s["by_channel"].items()) or "—"
-    limit = app.settings.daily_llm_limit or "без лимита"
+    st = app.settings
+    limit = st.daily_llm_limit or "без лимита"
+    per_ch = s.get("llm_calls_by_channel", {})
+    channels = ", ".join(f"{ch}: {per_ch.get(ch, 0)}" + (f" из {lim}" if lim else "")
+                         for ch, lim in (("telegram", st.daily_llm_limit_telegram), ("web", st.daily_llm_limit_web)))
     await update.message.reply_text(
         f"Фрагментов в базе: {len(app.index.chunks)} (индекс {app.index.version}, {app.index.status})\n"
         f"Модель: {app.settings.model_name}\n\n"
         f"Запросов: {s['total']} от {s['users']} пользователей (за {app.settings.log_retention_days} дн.)\n"
         f"Из кеша: {s['from_cache']}, ошибок: {s['errors']}\n"
-        f"Вызовов модели сегодня: {s['llm_calls_today']} из {limit}\n"
+        f"Вызовов модели сегодня: {s['llm_calls_today']} из {limit} ({channels})\n"
         f"Среднее время ответа: {s['avg_ms']} мс\n"
         f"По аппаратам: {dev}\nПо каналам: {ch}\n"
         f"Записей в кеше: {s['cache_size']}"
@@ -204,7 +208,7 @@ async def _answer_locked(update: Update, ctx: ContextTypes.DEFAULT_TYPE, questio
     await update.effective_chat.send_action(ChatAction.TYPING)
 
     ans: Answer = await asyncio.to_thread(
-        app.assistant.answer, question, ctx.user_data.get("device"), forced
+        app.assistant.answer, question, ctx.user_data.get("device"), forced, "telegram"
     )
 
     if ans.needs_device:

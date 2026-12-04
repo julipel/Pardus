@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import List, Optional, Sequence
+from contextvars import ContextVar
+from typing import Callable, List, Optional, Sequence
 
 import numpy as np
 
@@ -14,6 +15,11 @@ log = logging.getLogger("pardus.llm")
 
 # Модели, которые не принимают temperature ≠ 1 (reasoning): o1/o3/o4…, gpt-5*, gpt-6*.
 _NO_TEMPERATURE_RE = re.compile(r"^(o\d|gpt-[5-9])", re.I)
+
+
+# Н6: повторный вызов модели (после обрезанного ответа) тоже тратит бюджет. Assistant кладёт сюда функцию,
+# которая засчитывает ещё один вызов своего канала и возвращает False, если бюджет исчерпан.
+extra_call_gate: ContextVar[Optional[Callable[[], bool]]] = ContextVar("extra_call_gate", default=None)
 
 
 class LLMError(Exception):
@@ -113,6 +119,11 @@ class OpenAIClient:
         if finish == "length":
             limit = kwargs["max_completion_tokens"]
             if max_tokens is None:                     # один повтор с удвоенным лимитом
+                gate = extra_call_gate.get()
+                if gate is not None and not gate():
+                    log.error("Ответ обрезан, повтор не сделан: исчерпан бюджет вызовов модели")
+                    raise LLMError("Не удалось получить полный ответ, попробуйте задать вопрос короче.",
+                                   code="finish_reason=length; daily_llm_limit")
                 log.warning("Ответ обрезан на %s токенах — повторяю с лимитом %s", limit, limit * 2)
                 return self.chat(messages, max_tokens=limit * 2)
             log.error("Ответ модели обрезан (finish_reason=length, лимит %s)", limit)
