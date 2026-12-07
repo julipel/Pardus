@@ -35,7 +35,7 @@ class Settings:
 
     model_name: str = "gpt-4.1-mini"
     temperature: Optional[float] = None    # не задано — не передавать; reasoning-моделям не передаётся никогда
-    max_tokens: int = 900
+    max_tokens: int = 1500
     embedding_model: str = "text-embedding-3-small"
     llm_timeout: float = 40.0              # с на один запрос к чату (nginx ждёт 90 с: 40 × 2 попытки укладываются)
     embed_timeout: float = 15.0            # с на эмбеддинг вопроса; при сбое поиск откатывается на BM25
