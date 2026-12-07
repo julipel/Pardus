@@ -35,7 +35,7 @@
   // Тексты совпадают с pardus/contacts.py (проверяется тестом). Срок хранения — LOG_RETENTION_DAYS.
   var PRIVACY_NOTICE = 'Не указывайте данные пациентов. Вопросы хранятся 90 дней для улучшения ответов ' +
                        'и обрабатываются сервисом OpenAI.';
-  var DISTRIBUTOR_LINE = 'Официальный дистрибьютор — ООО «Развитие»: https://rzvit.ru/, info@rzvit.ru';
+  var DISTRIBUTOR_LINE = 'Официальный дистрибьютор — ООО «Развитие»: https://rzvit.ru/';
   var NET_ERROR = 'Не удалось получить ответ. Проверьте соединение и попробуйте снова.';
   var DEVICE_OPTIONS = [
     { id: 'pardus-r', label: 'Пардус-Р' },
@@ -474,7 +474,7 @@
     return bubble + sourcesHtml;
   }
 
-  // Кликабельны только сайт и почта официального дистрибьютора: произвольные ссылки из ответа модели
+  // Кликабелен только сайт официального дистрибьютора: произвольные ссылки из ответа модели
   // (их можно подсунуть через prompt injection) остаются текстом. Вход — уже экранированный HTML.
   function linkifyDistributor(html) {
     var MAIL = '\u0001MAIL\u0001';
@@ -482,7 +482,7 @@
       .replace(/\binfo@rzvit\.ru\b/gi, MAIL)
       .replace(/(?:https?:\/\/)?(?:www\.)?rzvit\.ru\/?/gi,
                '<a href="https://rzvit.ru/" target="_blank" rel="noopener noreferrer">rzvit.ru</a>')
-      .split(MAIL).join('<a href="mailto:info@rzvit.ru">info@rzvit.ru</a>');
+      .split(MAIL).join('info@rzvit.ru');   // почту не показываем ссылкой; подстановка — чтобы rzvit.ru в ней не стал ссылкой
   }
 
   function escHtml(str) {

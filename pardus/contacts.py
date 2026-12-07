@@ -1,10 +1,9 @@
-"""Контакты официального дистрибьютора. Телефоны сознательно не указываем: они меняются, сайта достаточно."""
+"""Контакты официального дистрибьютора. Телефоны и почту сознательно не указываем: сайта достаточно."""
 
 DISTRIBUTOR_NAME = "ООО «Развитие»"
 DISTRIBUTOR_URL = "https://rzvit.ru/"
-DISTRIBUTOR_EMAIL = "info@rzvit.ru"
 
-DISTRIBUTOR_LINE = f"Официальный дистрибьютор — {DISTRIBUTOR_NAME}: {DISTRIBUTOR_URL}, {DISTRIBUTOR_EMAIL}"
+DISTRIBUTOR_LINE = f"Официальный дистрибьютор — {DISTRIBUTOR_NAME}: {DISTRIBUTOR_URL}"
 
 
 def privacy_notice(days: int) -> str:
