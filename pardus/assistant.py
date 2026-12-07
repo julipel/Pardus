@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Callable, List, Optional, Tuple
 
 from .chunking import Chunk
-from .contacts import DISTRIBUTOR_EMAIL, DISTRIBUTOR_LINE, DISTRIBUTOR_NAME, DISTRIBUTOR_URL
+from .contacts import DISTRIBUTOR_LINE, DISTRIBUTOR_NAME, DISTRIBUTOR_URL
 from .devices import BOTH, COMMON, DEVICE_NAMES, PARDUS_R, PARDUS_U, Route, detect_device
 from .limits import LLMBudget
 from .llm import LLMError, extra_call_gate
@@ -41,9 +41,11 @@ SYSTEM_PROMPT = f"""Ты — консультант по рентгеновск�
 0. Если вопрос не о системах «Пардус-Р» и «Пардус-У», их детекторе, ПО, применении,
    эксплуатации, обслуживании, комплектации или покупке (например, о погоде, новостях,
    других товарах, общих темах), ответь ровно одним словом {OFF_TOPIC_MARKER} и больше ничего не пиши.
-1. Отвечай только по фрагментам документации ниже. Если ответа в них нет, начни ответ
-   ровно с фразы «В документации этого нет.» и предложи обратиться к официальному дистрибьютору
-   {DISTRIBUTOR_NAME}: {DISTRIBUTOR_URL}, {DISTRIBUTOR_EMAIL}. Номер источника к этой фразе не ставь.
+1. Отвечай только по фрагментам документации ниже. Если ответа нет ни на одну часть вопроса,
+   начни ответ ровно с фразы «В документации этого нет.» и предложи обратиться к официальному
+   дистрибьютору {DISTRIBUTOR_NAME}: {DISTRIBUTOR_URL}. Номер источника к этой фразе не ставь.
+   Если ответ есть только на часть вопроса — сначала ответь на неё, затем одной фразой
+   «В документации не указано …» назови, чего нет, и предложи обратиться к дистрибьютору.
    Других контактов не давай. Ничего не придумывай.
 2. Аппараты разные. Отвечая про один аппарат, используй только фрагменты с его меткой
    и общие (детектор, ПО). Никогда не переноси цифры одного аппарата на другой.
@@ -145,6 +147,24 @@ _SPEC_QUESTION_RE = re.compile(
     r"ослаблени|\bспо\b|трубк|характеристик|параметр|диапазон|сколько|время|частот|температур)",
     re.I,
 )
+# Регистрация: номер РУ — в первом фрагменте выписки из реестра, а гибридный поиск поднимает
+# соседние (срок действия, комплектность) или паспорт. «ТУ» — только заглавными («в ту сторону»).
+_REGISTRY_QUESTION_RE = re.compile(r"регистрац|реестр|удостоверени|\bру\b|\bрзн\b|\bерул\b", re.I)
+# Класс риска, вид изделия по номенклатуре (код НКМИ), ОКПД2 — один и тот же фрагмент выписки
+_CLASSIFICATION_QUESTION_RE = re.compile(
+    r"класс\w*\s+(?:потенциальн\w*\s+)?риск|нкми|номенклатур|\bвид\w*\s+(?:медицинск\w*\s+)?издели|окпд|\bокп\b",
+    re.I)
+_CLASSIFICATION_MARK = "в соответствии с номенклатурной классификацией"
+# Фрагмент с номером: выписка из реестра аппарата или само РУ детектора
+_REGISTRY_NUMBER_RE = {"registry": re.compile(r"Регистрационный номер медицинского изделия"),
+                       "registration": re.compile(r"№ РЗН \d")}
+# Назначение и показания: раздел «НАЗНАЧЕНИЕ» паспорта. На «в каких случаях подходит»
+# поиск находил правила безопасности и меры предосторожности.
+_PURPOSE_QUESTION_RE = re.compile(
+    r"назначени|предназнач|показани|противопоказ|в каких случаях|для чего|для каких|подходит|"
+    r"област\w* применени|применя|какие исследовани|что можно (?:сним|исследов)",
+    re.I,
+)
 
 
 def _dedupe(hits: List[Hit]) -> List[Hit]:
@@ -237,6 +257,23 @@ class Assistant:
         return [Hit(c, 0.0) for c in self.index.chunks
                 if c.device == device and c.doc_type == "passport" and "ТЕХНИЧЕСКИЕ ДАННЫЕ" in c.section]
 
+    def _pinned(self, question: str, device: str) -> List[Hit]:
+        """Фрагменты, которые для вопроса этого вида всегда нужны в контексте, независимо от поиска."""
+        reg = bool(_REGISTRY_QUESTION_RE.search(question) or re.search(r"\bТУ\b", question))
+        cls = bool(_CLASSIFICATION_QUESTION_RE.search(question))
+        purpose = bool(_PURPOSE_QUESTION_RE.search(question))
+        if not (reg or cls or purpose):
+            return []
+
+        def wanted(c: Chunk) -> bool:
+            number = _REGISTRY_NUMBER_RE.get(c.doc_type)
+            return bool(
+                (reg and number and number.search(c.text))
+                or (cls and c.doc_type in _REGISTRY_NUMBER_RE and _CLASSIFICATION_MARK in c.text)
+                or (purpose and c.doc_type == "passport" and c.section.strip().upper() == "НАЗНАЧЕНИЕ"))
+
+        return [Hit(c, 0.0) for c in self.index.chunks if c.device == device and wanted(c)]
+
     def retrieve(self, question: str, device: str) -> List[Hit]:
         return self._retrieve(question, device)[0]
 
@@ -252,9 +289,11 @@ class Assistant:
             # может поднять таблицы детектора и сумки, а 3,5 кг из паспорта не попадёт вовсе (№10).
             if _SPEC_QUESTION_RE.search(question):
                 found = _dedupe(self._spec_chunks(device) + found)
+            found = _dedupe(self._pinned(question, device) + found)
             return order_by_source(found)
-        if device != BOTH:
-            return order_by_source(self.index.search(question, device, self.top_k, qvec=qvec))
+        if device != BOTH:                                   # COMMON: детектор и ПО
+            found = self.index.search(question, device, self.top_k, qvec=qvec)
+            return order_by_source(_dedupe(self._pinned(question, device) + found))
         # Сравнение: таблицы характеристик обоих аппаратов + лучшие фрагменты по самому вопросу
         # «ПО» — только заглавными: предлог «по» («сравните по массе») не тянет детектор и ПО в сравнение (№45)
         include_common = bool(re.search(r"детектор|futureview|программ", question, re.I)
@@ -263,7 +302,8 @@ class Assistant:
         found = self.index.search(query, BOTH, max(3, self.top_k // 2), include_common=include_common, qvec=qvec)
         hits: List[Hit] = []
         seen = set()
-        for h in self._spec_chunks(PARDUS_R) + self._spec_chunks(PARDUS_U) + found:
+        pinned = self._pinned(question, PARDUS_R) + self._pinned(question, PARDUS_U)
+        for h in self._spec_chunks(PARDUS_R) + self._spec_chunks(PARDUS_U) + pinned + found:
             if h.chunk.id not in seen:
                 seen.add(h.chunk.id)
                 hits.append(h)

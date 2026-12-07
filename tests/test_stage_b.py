@@ -450,13 +450,13 @@ NOTICE = "Не указывайте данные пациентов. Вопро�
 def test_privacy_notice_and_distributor_in_bot():
     assert privacy_notice(90) == NOTICE
     text = bot.start_text(90)
-    assert NOTICE in text and "https://rzvit.ru/" in text and "info@rzvit.ru" in text
+    assert NOTICE in text and "https://rzvit.ru/" in text and "info@rzvit.ru" not in text
     assert "https://rzvit.ru/" in bot.HELP_TEXT
 
 
 def test_prompt_points_to_distributor():
     assert "к производителю" not in SYSTEM_PROMPT
-    assert "ООО «Развитие»" in SYSTEM_PROMPT and "https://rzvit.ru/" in SYSTEM_PROMPT and "info@rzvit.ru" in SYSTEM_PROMPT
+    assert "ООО «Развитие»" in SYSTEM_PROMPT and "https://rzvit.ru/" in SYSTEM_PROMPT and "info@rzvit.ru" not in SYSTEM_PROMPT
 
 
 def test_widget_texts_match_backend():
@@ -464,7 +464,7 @@ def test_widget_texts_match_backend():
     js_flat = re.sub(r"'\s*\+\s*'", "", js)               # склеить 'a' + 'b'
     assert NOTICE in js_flat and DISTRIBUTOR_LINE in js_flat
     html = (ROOT / "static" / "widget.html").read_text(encoding="utf-8")
-    assert "https://rzvit.ru/" in html and "info@rzvit.ru" in html and NOTICE.split(".")[0] in html
+    assert "https://rzvit.ru/" in html and "info@rzvit.ru" not in html and NOTICE.split(".")[0] in html
     assert "onclick=" not in html and "<script>" not in html             # совместимо с CSP script-src 'self'
 
 
@@ -483,7 +483,8 @@ const cases = ["Сайт https://rzvit.ru/ и почта info@rzvit.ru",
                "<img src=x onerror=alert(1)> https://evil.example/rzvit.ru.html javascript:alert(1)"];
 console.log(JSON.stringify(cases.map(c => linkifyDistributor(escHtml(c)))));"""
     out = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30).stdout)
-    assert out[0].count("<a ") == 2 and 'href="https://rzvit.ru/"' in out[0] and 'href="mailto:info@rzvit.ru"' in out[0]
+    assert out[0].count("<a ") == 1 and 'href="https://rzvit.ru/"' in out[0] and "mailto:" not in out[0]
+    assert out[0].endswith(" info@rzvit.ru")                 # почта — простой текст, rzvit.ru в ней не ссылка
     assert "<img" not in out[1] and "evil.example" in out[1] and 'href="https://evil' not in out[1]
 
 

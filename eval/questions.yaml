@@ -195,6 +195,42 @@ questions:
     facts: ["Г004-00110-00/02416525"]
     forbidden: ["04753046", "Г00400110"]
 
+  # Проверка перед деплоем: гибридный поиск находил соседние фрагменты выписки без номера
+  - q: напиши номеру РУ обоих аппаратов
+    route: both
+    docs_all: [pardus-r_registry, pardus-u_registry]
+    facts:
+      - {device: pardus-r, value: "Г004-00110-00/02416525"}
+      - {device: pardus-u, value: "Г004-00110-00/04753046"}
+
+  - q: напиши номера ру и коды нкми обоих аппаратов
+    route: both
+    docs_all: [pardus-r_registry, pardus-u_registry]
+    facts:
+      - {device: pardus-r, value: "Г004-00110-00/02416525"}
+      - {device: pardus-r, value: "113880"}
+      - {device: pardus-u, value: "Г004-00110-00/04753046"}
+      - {device: pardus-u, value: "173270"}
+
+  - q: номер ру пардус у
+    route: pardus-u
+    docs: [pardus-u_registry]
+    facts: ["Г004-00110-00/04753046"]
+
+  # ── назначение: на «в каких случаях подходит» поиск находил правила безопасности ──
+  - q: в каких случаях подходит этот аппарат
+    session: pardus-r
+    route: pardus-r
+    docs: [pardus-r_passport]
+    facts: ["головы", "грудной клетки", "позвоночника"]
+    context: ["головы", "позвоночника"]
+
+  - q: Для чего предназначен Пардус-У?
+    route: pardus-u
+    docs: [pardus-u_passport]
+    facts: ["грудной клетки", "позвоночника"]
+    context: ["флюорограф"]
+
   - q: Номер РУ Пардус-У?
     route: pardus-u
     docs: [pardus-u_registry]

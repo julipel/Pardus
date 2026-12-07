@@ -128,8 +128,9 @@ def _confident(m: re.Match, text: str) -> bool:
         return letter.isascii() or (letter.isupper() and not m.group(0)[:-1].isupper())
     if letter.lower() in _R_LETTERS or letter.isupper():  # «пардус р», «Пардус У»
         return True
-    # строчная «у» после пробела: «пардус у?» — название; «пардус у детей» — предлог
-    return re.match(r"\s*([?!.,;:)]|$)", text[m.end():]) is not None
+    # строчная «у» после пробела: «пардус у?» — название; «пардус у детей» — предлог.
+    # После предлога не бывает союза: «пардус у и сколько он стоит», «пардус у или р» — название.
+    return re.match(r"\s*([?!.,;:)—–-]|$|(?:и|или|а|но)(?![a-zа-яё0-9]))", text[m.end():], re.I) is not None
 
 
 _LOOKALIKE = str.maketrans("apocyexkmtbhr", "арссуехкмтвнр")
