@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Callable, List, Optional, Tuple
 
 from .chunking import Chunk
-from .contacts import DISTRIBUTOR_EMAIL, DISTRIBUTOR_LINE, DISTRIBUTOR_NAME, DISTRIBUTOR_URL
+from .contacts import DISTRIBUTOR_LINE, DISTRIBUTOR_NAME, DISTRIBUTOR_URL
 from .devices import BOTH, COMMON, DEVICE_NAMES, PARDUS_R, PARDUS_U, Route, detect_device
 from .limits import LLMBudget
 from .llm import LLMError, extra_call_gate
@@ -43,7 +43,7 @@ SYSTEM_PROMPT = f"""Ты — консультант по рентгеновск�
    других товарах, общих темах), ответь ровно одним словом {OFF_TOPIC_MARKER} и больше ничего не пиши.
 1. Отвечай только по фрагментам документации ниже. Если ответа нет ни на одну часть вопроса,
    начни ответ ровно с фразы «В документации этого нет.» и предложи обратиться к официальному
-   дистрибьютору {DISTRIBUTOR_NAME}: {DISTRIBUTOR_URL}, {DISTRIBUTOR_EMAIL}. Номер источника к этой фразе не ставь.
+   дистрибьютору {DISTRIBUTOR_NAME}: {DISTRIBUTOR_URL}. Номер источника к этой фразе не ставь.
    Если ответ есть только на часть вопроса — сначала ответь на неё, затем одной фразой
    «В документации не указано …» назови, чего нет, и предложи обратиться к дистрибьютору.
    Других контактов не давай. Ничего не придумывай.
